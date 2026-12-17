@@ -463,8 +463,17 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             None
         }
     };
-    let data = config::data_dir(&paths.data_dir)?;
-    child.env("LARP_DATA_DIR", data);
+    // Preparing shaders only reads the saved settings: an unusable data folder
+    // must not stop it (it then prepares without them), though it stops Play.
+    match config::data_dir(&paths.data_dir) {
+        Ok(data) => {
+            child.env("LARP_DATA_DIR", data);
+        }
+        Err(error) if kind == Kind::Shaders => {
+            eprintln!("data folder unavailable, preparing without saved settings: {error:#}");
+        }
+        Err(error) => return Err(error),
+    }
     let dlss_dir = resolve_runtime_dir(root, &paths.game_dir, "dlss", "nvngx_dlss.dll")
         .unwrap_or_else(|| root.join("dlss"));
     let fsr_dir = resolve_runtime_dir(
@@ -534,7 +543,15 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if let Some(mult) = xess_fg_mult {
         child.env("LARP_XESS_FG", mult);
     } else if let Some(mfg) =
-        resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?
+        match resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some()) {
+            Ok(mfg) => mfg,
+            // A stale unlocker path stops Play, not shader preparation.
+            Err(error) if kind == Kind::Shaders => {
+                eprintln!("MFG unlocker ignored while preparing shaders: {error:#}");
+                None
+            }
+            Err(error) => return Err(error),
+        }
     {
         child.env("LARP_MFG_UNLOCKER", mfg);
         // VODKA already configures the unlocker: keep its first-launch menu closed.

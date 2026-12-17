@@ -1016,9 +1016,9 @@ pub fn prepare_shaders(
     // containers it names from these files, so the next start makes those
     // pipelines before the title asks (`larp_gpu::pipeline::created`).
     let pipelines_dir = cache_dir.with_file_name("pipelines");
-    let mut wanted = if replay_enabled {
-        larp_gpu::pipeline::listed_containers_wanted(&pipelines_dir)
-    } else { HashSet::new() };
+    // Independent of replay: missing settings (a fresh install) only turn the
+    // replay off, never the adoption of the shipped list and its containers.
+    let mut wanted = larp_gpu::pipeline::listed_containers_wanted(&pipelines_dir);
     let wanted_total = wanted.len();
     let mut found: Vec<(String, Vec<u8>)> = Vec::new();
     let mut found_bytes = 0usize;
@@ -1029,7 +1029,7 @@ pub fn prepare_shaders(
             found.clear();
             return;
         }
-        if !replay_enabled || found.is_empty() {
+        if found.is_empty() {
             return;
         }
         if let Err(e) = larp_gpu::pipeline::ensure_offline() {
