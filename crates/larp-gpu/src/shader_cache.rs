@@ -248,19 +248,33 @@ fn hash_source_normalized(hash: &mut blake3::Hasher, source: &str) {
 }
 
 // Shared by the translation cache and the warm pipeline manifest.
-// Include the *effective* kill policy and RDNA 2 flag, which vary by Radeon
-// generation even when the environment is identical.
+// Include effective kill/float policies and the RDNA 2 flag, which vary by
+// Radeon generation even when the environment is identical.
 pub(crate) fn hash_amd_settings(hash: &mut blake3::Hasher) {
     if larp_shader::emit::host_is_amd() {
-        hash.update(b"amd");
-        // RDNA 2 needs per-lane descriptor indices in one additional program,
-        // even if a kill-policy override makes both generations look identical.
-        hash.update(&[u8::from(larp_shader::emit::host_is_rdna2())]);
-        if let Some(value) = larp_shader::emit::kills_go_on_key() {
-            hash.update(b"LARP_KILLS_GO_ON=");
-            hash.update(value.as_bytes());
-            hash.update(&[0]);
-        }
+        hash_amd_settings_for(
+            hash,
+            larp_shader::emit::host_is_rdna2(),
+            larp_shader::emit::amd_strict_fp(),
+            larp_shader::emit::kills_go_on_key().as_deref(),
+        );
+    }
+}
+
+fn hash_amd_settings_for(
+    hash: &mut blake3::Hasher,
+    rdna2: bool,
+    strict_fp: bool,
+    kills: Option<&str>,
+) {
+    hash.update(b"amd");
+    // RDNA 2 changes descriptor indexing. Strict float math also changes DXIL
+    // flags even when an explicit shader-opt mask is identical on RDNA 3 and 4.
+    hash.update(&[u8::from(rdna2), u8::from(strict_fp)]);
+    if let Some(value) = kills {
+        hash.update(b"LARP_KILLS_GO_ON=");
+        hash.update(value.as_bytes());
+        hash.update(&[0]);
     }
 }
 
@@ -369,13 +383,13 @@ static KEEP_VIGNETTE: AtomicBool = AtomicBool::new(true);
 static KEEP_DARK_EDGES: AtomicBool = AtomicBool::new(true);
 static KEEP_HEAT_HAZE: AtomicBool = AtomicBool::new(true);
 
-/// The screen effects left out, as they were asked at the first translation ([`postfx_asked`]).
+/// The immutable choices captured for cache identity and translation ([`postfx_asked`]).
 static ASKED: OnceLock<Strips> = OnceLock::new();
 
 /// Keeps the title's depth of field (`kept`) or leaves it out of the programs that work out a
 /// circle of confusion (the `F10` `depth_of_field` row, `LARP_DEPTH_OF_FIELD`). Given by
-/// `larp_hle::settings` when it loads, before the title runs: read once, at the first
-/// translation, so a later ask changes nothing until the next start.
+/// `larp_hle::settings` when it loads, before the title runs: captured once for
+/// the manifest or first translation, so a later ask waits for the next start.
 pub fn ask_depth_of_field(kept: bool) {
     ask(&KEEP_DEPTH_OF_FIELD, kept, "depth_of_field", |s| s.dof);
 }
@@ -408,7 +422,7 @@ fn ask(keep: &AtomicBool, kept: bool, row: &str, left_out: fn(Strips) -> bool) {
         tracing::warn!(
             row,
             kept,
-            "screen effects: asked after the first translation, it takes effect at the next start"
+            "screen effects: asked after shader settings were captured, it takes effect at the next start"
         );
     }
 }
@@ -423,12 +437,13 @@ fn strips_of(depth_of_field: bool, vignette: bool, dark_edges: bool, heat_haze: 
     }
 }
 
-/// The screen effects left out, read once at the first translation (the settings ask before
-/// the title runs, [`ask_depth_of_field`]) and said then when any is. Ported from Darner's
+/// The screen effects left out, captured for the manifest or first translation
+/// after settings load, so both identities use the same immutable choices.
+/// Ported from Darner's
 /// `darner-gpu` `shader_cache` (GPL-3.0-or-later, release v2026.12.04.01). The translator reads
 /// none of them, so they are not in `larp_shader::SWITCHES`: only the programs they change get
 /// keys of their own ([`postfx_key`]).
-fn postfx_asked() -> Strips {
+pub(crate) fn postfx_asked() -> Strips {
     *ASKED.get_or_init(|| {
         let asked = strips_of(
             KEEP_DEPTH_OF_FIELD.load(Ordering::Relaxed),
@@ -855,6 +870,19 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effective_amd_strict_float_mode_changes_both_cache_identities() {
+        let identity = |strict| {
+            let mut hash = blake3::Hasher::new();
+            hash_amd_settings_for(&mut hash, false, strict, Some("all"));
+            *hash.finalize().as_bytes()
+        };
+        // An explicit LARP_SHADER_OPT mask can be identical on RDNA 3 and 4
+        // while their effective DXIL fast-math flags still differ.
+        assert_ne!(identity(false), identity(true));
+        assert_eq!(identity(true), identity(true));
+    }
 
     #[test]
     fn a_loose_entrys_path_gives_back_its_key() {

@@ -262,11 +262,15 @@ In addition to Sprints 1–8 (which cut D3D12 command-list submissions from **15
 
 ### Offline shader prewarming
 
-To pre-translate shaders into the active `LARP_CACHE_DIR\shaders` cache before launching (also integrated into the GUI launcher):
+To prepare shaders and recorded game pipelines before launching (also used by **Prepare Shaders** and automatic first-start preparation in the GUI launcher):
 
 ```powershell
 .\vodka.exe prepare-shaders 'F:\Games\Xbox Series Title' --pipelines
 ```
+
+Pipeline replay runs alongside shader preparation with a shared worker limit. Lazy mode prepares the recorded startup compute and previously used graphics pipelines; full mode prepares the full list. Replay needs a recorded pipeline list from a previous game run or the release and the game's settings. If either is unavailable, shader preparation continues and reports that pipelines were not prepared. Keep the same executable, GPU, driver, settings and cache for play. The game may still load cached pipelines at startup and compile new ones during play.
+
+If the list or settings are missing, play once to record them, then run **Prepare Shaders** again. After an update, the launcher does not repeat an unavailable replay on every Play; it keeps the pending state until preparation succeeds.
 
 ## Diagnosing long frames
 

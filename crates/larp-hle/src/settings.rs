@@ -433,6 +433,70 @@ fn save(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&new, path)
 }
 
+/// Reads only the shader-affecting settings, without creating or changing files,
+/// menu state, or display/upscaler configuration. Missing files use gameplay's
+/// defaults and the same environment precedence; malformed files remain errors.
+/// Returns whether an existing settings file was read.
+pub fn prepare_shaders(path: Option<&std::path::Path>) -> std::io::Result<bool> {
+    let (text, found) = preparation_text(path)?;
+    let file = file::File::parse(&text);
+    let opts = read_options(&file, true, env).map_err(std::io::Error::other)?;
+    for o in opts {
+        if matches!(o.def.target, Target::ScreenEffect(_)) {
+            ours(o.def.target, o.written());
+        }
+    }
+    Ok(found)
+}
+
+fn preparation_text(path: Option<&std::path::Path>) -> std::io::Result<(String, bool)> {
+    match path.map(std::fs::read_to_string).transpose() {
+        Ok(Some(text)) => Ok((text, true)),
+        Ok(None) => Ok((file::default_text(), false)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((file::default_text(), false)),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_options(
+    file: &file::File,
+    strict: bool,
+    environment: impl Fn(&Setting) -> Option<(String, f64)>,
+) -> Result<Vec<Opt>, String> {
+    let mut opts: Vec<Opt> = SETTINGS.iter().map(|def| Opt {
+        def, wanted: None, running: None, queued: None, title: None, env: environment(def),
+    }).collect();
+    for line in file.strays() {
+        if strict {
+            return Err(format!("settings line {line}: not a `key = value` line"));
+        }
+        tracing::warn!("settings line {line}: not a `key = value` line, ignored");
+    }
+    for e in file.entries() {
+        let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
+            tracing::warn!("settings line {}: unknown key `{}`, ignored", e.line, e.key);
+            continue;
+        };
+        if o.def.at_launch() {
+            if !e.value.eq_ignore_ascii_case("default") {
+                tracing::warn!("settings line {}: {} is given at launch ({}), not in this file; ignored",
+                    e.line, e.key, o.def.env.unwrap_or_default());
+            }
+            continue;
+        }
+        match parse(o.def, e.value) {
+            Some(pick) => o.wanted = pick,
+            None if strict => return Err(format!("settings line {}: `{}` is not a value of {}", e.line, e.value, e.key)),
+            None => tracing::warn!("settings line {}: `{}` is not a value of {} ({}), ignored",
+                e.line, e.value, e.key, file::values(o.def)),
+        }
+    }
+    for o in &mut opts {
+        o.running = o.wanted;
+    }
+    Ok(opts)
+}
+
 /// Reads the settings file at `path`, writing it with its defaults first
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
@@ -464,60 +528,8 @@ pub fn load(path: PathBuf) {
         }
     };
     let file = file::File::parse(&text);
-    let mut opts: Vec<Opt> = SETTINGS
-        .iter()
-        .map(|def| Opt {
-            def,
-            wanted: None,
-            running: None,
-            queued: None,
-            title: None,
-            env: env(def),
-        })
-        .collect();
-    for line in file.strays() {
-        tracing::warn!(
-            "settings: {} line {line}: not a `key = value` line, ignored",
-            path.display()
-        );
-    }
-    for e in file.entries() {
-        let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
-            tracing::warn!(
-                "settings: {} line {}: unknown key `{}`, ignored",
-                path.display(),
-                e.line,
-                e.key
-            );
-            continue;
-        };
-        if o.def.at_launch() {
-            // Not read from the file; `default` there asks for nothing.
-            if !e.value.eq_ignore_ascii_case("default") {
-                tracing::warn!(
-                    "settings: {} line {}: {} is given at the launch ({}), not in this file; ignored",
-                    path.display(),
-                    e.line,
-                    e.key,
-                    o.def.env.unwrap_or_default()
-                );
-            }
-            continue;
-        }
-        match parse(o.def, e.value) {
-            Some(pick) => o.wanted = pick,
-            None => tracing::warn!(
-                "settings: {} line {}: `{}` is not a value of {} ({}), ignored",
-                path.display(),
-                e.line,
-                e.value,
-                e.key,
-                file::values(o.def)
-            ),
-        }
-    }
+    let mut opts = read_options(&file, false, env).expect("non-strict settings parsing");
     for o in &mut opts {
-        o.running = o.wanted;
         o.sync_fps_cap();
         ours(o.def.target, o.written());
     }
@@ -1269,6 +1281,40 @@ fn upscaler_when(live: bool, defer: bool) -> When {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_shader_settings_missing_file_uses_defaults_without_writing() {
+        let root = PathBuf::from("target").join(format!("offline-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("settings.ini");
+        let (text, found) = preparation_text(Some(&path)).unwrap();
+        assert!(!found);
+        assert!(!path.exists());
+        let file = file::File::parse(&text);
+        let opts = read_options(&file, true, |_| None).unwrap();
+        assert!(opts.iter().filter(|o| matches!(o.def.target, Target::ScreenEffect(_)))
+            .all(|o| o.written().is_none_or(|v| v >= 0.5)));
+        assert!(preparation_text(Some(&root)).is_err(), "non-files must not silently use defaults");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn offline_shader_settings_share_gameplay_file_and_environment_precedence() {
+        let file = file::File::parse("depth_of_field = off\nvignette = off\n");
+        let environment = |def: &Setting| {
+            (def.key == "depth_of_field").then(|| ("1".to_owned(), 1.0))
+        };
+        let offline = read_options(&file, true, environment).unwrap();
+        let gameplay = read_options(&file, false, environment).unwrap();
+        let effects = |opts: &[Opt]| opts.iter()
+            .filter(|o| matches!(o.def.target, Target::ScreenEffect(_)))
+            .map(|o| (o.def.key, o.written())).collect::<Vec<_>>();
+        assert_eq!(effects(&offline), effects(&gameplay));
+        assert_eq!(offline.iter().find(|o| o.def.key == "depth_of_field").unwrap().written(), Some(1.0));
+        assert_eq!(offline.iter().find(|o| o.def.key == "vignette").unwrap().written(), Some(0.0));
+        assert!(read_options(&file::File::parse("vignette = broken"), true, |_| None).is_err());
+        assert!(read_options(&file::File::parse("not settings"), true, |_| None).is_err());
+    }
 
     #[test]
     fn motion_blur_is_one_shown_picture_long_under_frame_generation() {

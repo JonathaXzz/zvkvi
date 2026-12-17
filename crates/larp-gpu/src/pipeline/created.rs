@@ -234,6 +234,13 @@ struct Disk {
 
 static DISK: Mutex<Option<Disk>> = Mutex::new(None);
 
+/// Protect the append-only records from another process's offline preparation.
+pub(super) fn lock_creations(dir: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0)
+        .open(dir.join("created.lock"))
+}
+
 /// Writes `bodies`, each behind its length, at `whole` of the file at
 /// `path` (behind `tag` in a new file); the file's length then.
 fn append(path: &Path, whole: u64, tag: &[u8; 8], bodies: &[(String, Vec<u8>)]) -> std::io::Result<u64> {
@@ -260,6 +267,13 @@ fn append(path: &Path, whole: u64, tag: &[u8; 8], bodies: &[(String, Vec<u8>)]) 
 /// again.
 pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
     let dir = super::blobs::dir()?;
+    if !waiting() {
+        return None;
+    }
+    let _lease = match lock_creations(dir) {
+        Ok(lease) => lease,
+        Err(e) => return Some(Err(e)),
+    };
     // Held over the writes: one save at a time.
     let mut disk = DISK.lock().unwrap_or_else(|e| e.into_inner());
     let (fresh, fresh_shaders, fresh_quads, fresh_drawn) = {
@@ -592,6 +606,112 @@ fn parse(bytes: &[u8]) -> (Vec<Listed>, u64) {
 pub(crate) fn list() -> Vec<Listed> {
     let Some(dir) = super::blobs::dir() else { return Vec::new() };
     parse(&std::fs::read(dir.join(FILE)).unwrap_or_default()).0
+}
+
+/// Offline preparation must not mistake an unreadable or damaged list for a
+/// successful empty replay. Gameplay still accepts a prefix after a killed save.
+pub(super) fn offline_list(dir: &Path) -> anyhow::Result<Vec<Listed>> {
+    offline_list_if_present(dir)?.ok_or_else(|| anyhow::anyhow!(
+        "no recorded pipeline list at {}", dir.join(FILE).display()
+    ))
+}
+
+pub(super) fn offline_list_if_present(dir: &Path) -> anyhow::Result<Option<Vec<Listed>>> {
+    let path = dir.join(FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let (list, whole) = parse(&bytes);
+    anyhow::ensure!(!list.is_empty() && whole == bytes.len() as u64,
+        "recorded pipeline list at {} is empty, invalid or truncated", path.display());
+    Ok(Some(list))
+}
+
+/// Read-only preflight; actual adoption happens under the preparation lease.
+pub(super) fn offline_list_available(dir: &Path) -> anyhow::Result<bool> {
+    if offline_list_if_present(dir)?.is_some() {
+        offline_containers(dir)?;
+        return Ok(true);
+    }
+    let exe = std::env::current_exe()?;
+    let from = exe.parent().ok_or_else(|| anyhow::anyhow!("executable has no parent"))?.join(SHIPPED);
+    Ok(offline_list_if_present(&from)?.is_some())
+}
+
+pub(super) fn offline_containers(dir: &Path) -> anyhow::Result<HashMap<String, StoredShader>> {
+    let path = dir.join(SHADERS_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let (containers, whole) = parse_shaders(&bytes);
+    anyhow::ensure!(whole > 0 && whole == bytes.len() as u64,
+        "recorded shader store at {} is invalid or truncated", path.display());
+    Ok(containers)
+}
+
+pub(super) fn offline_keys(dir: &Path, quad: bool) -> anyhow::Result<HashSet<String>> {
+    let path = dir.join(if quad { QUADS_FILE } else { DRAWN_FILE });
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut keys = HashSet::new();
+    for key in text.lines().filter(|key| !key.is_empty()) {
+        anyhow::ensure!(key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+            "recorded pipeline key at {} is malformed", path.display());
+        keys.insert(key.to_owned());
+    }
+    Ok(keys)
+}
+
+#[cfg(test)]
+mod offline_tests {
+    use super::*;
+
+    #[test]
+    fn offline_list_requires_a_complete_actual_record_and_preserves_compute_stage() {
+        let dir = std::path::PathBuf::from("target").join(format!("offline-list-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        {
+            let _lease = lock_creations(&dir).unwrap();
+            assert!(lock_creations(&dir).is_err(), "preparation must exclude another record writer");
+        }
+        drop(lock_creations(&dir).unwrap());
+        assert!(offline_list_if_present(&dir).unwrap().is_none(), "absence permits shader-only fallback");
+        assert!(offline_list(&dir).is_err());
+        std::fs::create_dir(&path).unwrap();
+        assert!(offline_list_if_present(&dir).is_err(), "unreadable/non-file lists are fatal, not missing");
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, TAG).unwrap();
+        assert!(offline_list_if_present(&dir).is_err(), "a corrupt list must not become fallback");
+        assert!(offline_list(&dir).is_err());
+        let mut body = vec![1, 5]; // One compute stage.
+        body.extend_from_slice(&0x0123456789abcdefu64.to_le_bytes());
+        body.push(0); // Plain compute description has no graphics state.
+        let mut bytes = TAG.to_vec();
+        bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&body);
+        std::fs::write(&path, &bytes).unwrap();
+        let list = offline_list(&dir).unwrap();
+        assert_eq!(list[0].shaders, vec![("compute", "0123456789abcdef".to_owned())]);
+        assert!(list[0].graphics().is_none());
+        bytes.push(1);
+        std::fs::write(&path, bytes).unwrap();
+        assert!(offline_list(&dir).is_err(), "a truncated suffix must not report a complete replay");
+        assert!(offline_containers(&dir).unwrap().is_empty());
+        std::fs::write(dir.join(SHADERS_FILE), b"corrupted store").unwrap();
+        assert!(offline_containers(&dir).is_err());
+        assert!(offline_keys(&dir, true).unwrap().is_empty());
+        std::fs::write(dir.join(QUADS_FILE), b"truncated-key").unwrap();
+        assert!(offline_keys(&dir, true).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// The folder beside the program a release ships a list of the title's
