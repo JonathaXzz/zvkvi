@@ -485,6 +485,16 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
         {
             Some(clean)
         }
+        // The troubleshooting skill for a player's own AI.
+        ("vodka-rdna-fix", Some(name))
+            if iter.next().is_none()
+                && matches!(
+                    name.as_os_str().to_str(),
+                    Some("SKILL.md" | "switches.md" | "collect.ps1" | "switch.ps1")
+                ) =>
+        {
+            Some(clean)
+        }
         _ => None,
     }
 }
@@ -861,6 +871,10 @@ mod tests {
         assert!(allowed_release_entry("pipelines-list/created-shaders.bin").is_none());
         assert!(allowed_release_entry("pipelines-list/x/created-pipelines.bin").is_none());
         assert!(allowed_release_entry("pipelines-list/../vodka.exe").is_none());
+        assert!(allowed_release_entry("vodka-rdna-fix/SKILL.md").is_some());
+        assert!(allowed_release_entry("vodka-rdna-fix/collect.ps1").is_some());
+        assert!(allowed_release_entry("vodka-rdna-fix/other.ps1").is_none());
+        assert!(allowed_release_entry("vodka-rdna-fix/x/SKILL.md").is_none());
     }
 
     #[test]

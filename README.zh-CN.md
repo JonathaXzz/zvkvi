@@ -48,6 +48,11 @@
 
 **遇到问题**：请到 [Issues](https://github.com/VGLALALA/vodka-rdna/issues) 反馈，附上显卡型号、驱动版本和该 `data` 文件夹里游戏目录下的 `crashes.log`。
 
+**也可以先让你自己的 AI 来处理。** 发布包里的 `vodka-rdna-fix` 文件夹是给 AI 助手用的 skill：它会把每次尝试的日志单独收集起来，先排查常见原因，再从游戏约 400 个 `LARP_*` 开关（大部分不在任何菜单里）中找相关的，在启动器里一次改一个来测试。修不好的，它会帮你写好 issue 并打包日志给我们。
+
+- Claude Code、Codex 等能运行命令的 AI：把这个文件夹复制到 skills 目录（Claude Code 是 `%USERPROFILE%\.claude\skills\vodka-rdna-fix`），或者直接告诉它"读 `<发布包文件夹>\vodka-rdna-fix\SKILL.md` 并照做"，再描述问题。
+- 聊天类 AI：上传 `SKILL.md` 和 `switches.md`，描述问题，然后在 PowerShell 里运行它给你的命令。
+
 ### 手动 FSR 2× 帧生成的自适应帧调度（实验性）
 
 在启动前设置以下环境变量，重启游戏后选择 FSR 2× 帧生成。

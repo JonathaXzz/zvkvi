@@ -275,6 +275,8 @@ $subfolders = @{
     'scripts' = '^(get-runtimes\.ps1|shader-pack\.sha256)$'
     'licenses' = '^(D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS)\.txt$'
     'pipelines-list' = '^(created-pipelines\.bin|quad-pipelines\.txt)$'
+    # The troubleshooting skill for a player's own AI (.claude/skills/vodka-rdna-fix).
+    'vodka-rdna-fix' = '^(SKILL\.md|switches\.md|collect\.ps1|switch\.ps1)$'
 }
 $copies = [ordered]@{
     'LICENSE' = 'LICENSE'
@@ -287,6 +289,10 @@ $copies = [ordered]@{
     'licenses/D3D12MA-LICENSE.txt' = 'crates\larp-gpu\d3d12ma\LICENSE.txt'
     'licenses/D3D12MA-NOTICES.txt' = 'crates\larp-gpu\d3d12ma\NOTICES.txt'
     'licenses/VI-Ultrawide-CREDITS.txt' = 'crates\larp-ultrawide\CREDITS.txt'
+    'vodka-rdna-fix/SKILL.md' = '.claude\skills\vodka-rdna-fix\SKILL.md'
+    'vodka-rdna-fix/collect.ps1' = '.claude\skills\vodka-rdna-fix\collect.ps1'
+    'vodka-rdna-fix/switch.ps1' = '.claude\skills\vodka-rdna-fix\switch.ps1'
+    'vodka-rdna-fix/switches.md' = '.claude\skills\vodka-rdna-fix\switches.md'
 }
 # The list of the game's pipelines, when the owner put one in pipelines-list/ (not in the
 # repository; see pipelines-list/README.md): hashes and render state only. Its shaders
@@ -336,6 +342,8 @@ try {
     foreach ($name in $copies.Keys) {
         Copy-Item -LiteralPath (Join-Path $repo $copies[$name]) -Destination (Join-Path $payload $name)
     }
+    # The switch list from this build's own source, not the copy last committed.
+    & (Join-Path $PSScriptRoot 'switch-list.ps1') -Out (Join-Path $payload 'vodka-rdna-fix\switches.md')
     foreach ($shader in $shaderFiles) {
         Copy-Item -LiteralPath $shader.FullName -Destination (Join-Path $payload 'shader-replace')
     }
