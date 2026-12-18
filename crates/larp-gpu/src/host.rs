@@ -15639,7 +15639,8 @@ fn title_window() -> Option<HWND> {
             let dialog = is_dialog_class(&class[..len.min(class.len())]);
             let mut client = RECT::default();
             let _ = GetClientRect(hwnd, &mut client);
-            match window_candidate(hooked, ex_style, dialog, client.right - client.left, client.bottom - client.top) {
+            let (width, height) = (client.right - client.left, client.bottom - client.top);
+            match window_candidate(hooked, ex_style, dialog, width, height) {
                 WindowCandidate::Title => {
                     found.title = Some(hwnd);
                     return false.into();
@@ -15656,9 +15657,14 @@ fn title_window() -> Option<HWND> {
     let chosen = pick_window(found.title, found.other, found.title_hidden);
     if found.title.is_none() && found.other.is_some() {
         if chosen.is_some() {
-            tracing::info!("swap chain: the title made no window yet; using another window of this process");
+            tracing::info!(
+                "swap chain: the title made no window yet; using another window of this process"
+            );
         } else {
-            tracing::info!("swap chain: the title's window is not shown yet; not using another window of this process");
+            tracing::info!(
+                "swap chain: the title's window is not shown yet; \
+                 not using another window of this process"
+            );
         }
     }
     chosen
@@ -15690,7 +15696,13 @@ fn is_dialog_class(class: &[u16]) -> bool {
     class.iter().copied().eq("#32770".encode_utf16())
 }
 
-fn window_candidate(hooked: bool, ex_style: u32, dialog: bool, width: i32, height: i32) -> WindowCandidate {
+fn window_candidate(
+    hooked: bool,
+    ex_style: u32,
+    dialog: bool,
+    width: i32,
+    height: i32,
+) -> WindowCandidate {
     if hooked {
         WindowCandidate::Title
     } else if dialog
@@ -15713,7 +15725,10 @@ mod title_window_tests {
         // A trainer's hidden 1x1 menu and 64x64 overlay windows (skuza-oss/vodka#3989).
         assert_eq!(window_candidate(false, 0, false, 1, 1), WindowCandidate::No);
         assert_eq!(window_candidate(false, 0, false, 64, 64), WindowCandidate::No);
-        assert_eq!(window_candidate(false, WS_EX_TOOLWINDOW.0, false, 2560, 1440), WindowCandidate::No);
+        assert_eq!(
+            window_candidate(false, WS_EX_TOOLWINDOW.0, false, 2560, 1440),
+            WindowCandidate::No
+        );
         assert_eq!(
             window_candidate(false, WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0, false, 2560, 1440),
             WindowCandidate::No
