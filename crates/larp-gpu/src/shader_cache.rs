@@ -253,7 +253,7 @@ fn hash_source_normalized(hash: &mut blake3::Hasher, source: &str) {
 pub(crate) fn hash_amd_settings(hash: &mut blake3::Hasher) {
     if larp_shader::emit::host_is_amd() {
         hash.update(b"amd");
-        // RDNA 2 needs per-lane descriptor indices in one additional program,
+        // RDNA 2 needs per-lane descriptor indices in two additional programs,
         // even if a kill-policy override makes both generations look identical.
         hash.update(&[u8::from(larp_shader::emit::host_is_rdna2())]);
         if let Some(value) = larp_shader::emit::kills_go_on_key() {

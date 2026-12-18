@@ -892,6 +892,9 @@ impl Shader {
             .map(|(id, _)| id as u32)
             .collect();
         self.m.set_strict_outputs(strict_outputs);
+        // The per-lane descriptor indices of the decal and RDNA 2 lighting programs
+        // (`nonuniform`) keep their marks, including after divergent joins.
+        self.m.set_keep_non_uniform(nonuniform::protect_marks());
         self.m.set_allow_fmad_contract(fast_fp);
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
