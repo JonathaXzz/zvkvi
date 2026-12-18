@@ -83,7 +83,7 @@ VODKA never checked for an AMD card, so none of the workarounds larp's AMD build
   - at most 8 pipeline workers, and the breakable-glass prepass left out (`LARP_AMD_GLASS_PREPASS=1` makes it).
   Each switch takes `0` or `1`; none changes anything on an NVIDIA card.
 - **View heaps of 1,000,000 views** (`LARP_UNCAPPED_VIEWS=1` for the larger heap). The replacement shaders have that heap's slots built in; with the larger heap on AMD, larp's AMD builds found the world black.
-- **Tools**: `LARP_FRAMETIMES=<file>` writes every time between presents; `LARP_PIPELINE_TRACE`, `LARP_PREPARE_ONLY` and `LARP_PREPARE_SAVE` find a shader the driver's compiler crashes on.
+- **Tools**: `LARP_FRAMETIMES=<file>` writes every time between presents; `LARP_PREPARE_ONLY` and `LARP_PREPARE_SAVE` find a shader the driver's compiler crashes on.
 
 ### Testing indirect lighting dispatches
 
@@ -327,7 +327,7 @@ To prepare shaders and recorded game pipelines before launching (also used by **
 
 Pipeline replay runs alongside shader preparation with a shared worker limit. Lazy mode prepares the recorded startup compute and previously used graphics pipelines; full mode prepares the full list. Replay needs a recorded pipeline list from a previous game run or the release and the game's settings. If either is unavailable, shader preparation continues and reports that pipelines were not prepared. Keep the same executable, GPU, driver, settings and cache for play. The game may still load cached pipelines at startup and compile new ones during play.
 
-If the list or settings are missing, play once to record them, then run **Prepare Shaders** again. After an update, the launcher does not repeat an unavailable replay on every Play; it keeps the pending state until preparation succeeds.
+If the list or settings are missing, play once to record them, then run **Prepare Shaders** again. Automatic preparation runs only on a first start or when the release ships a new pipeline list, so an unavailable replay never blocks or repeats on Play. Set `LARP_PREPARE_PIPELINES=0` to skip pipeline replay and keep shader translation.
 
 ## Diagnosing long frames
 
