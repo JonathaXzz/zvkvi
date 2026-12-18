@@ -928,7 +928,10 @@ fn prepare_settings(cfg: &larp_core::Config, paths: &[PathBuf]) -> Result<bool> 
             Err(e) => return Err(e).with_context(|| format!("reading {}", manifest.display())),
         }
     }
-    anyhow::ensure!(roots.len() <= 1, "pipeline preparation requires one game root containing MicrosoftGame.config (set LARP_GAME_DIR)");
+    if roots.len() > 1 {
+        eprintln!("more than one game root contains MicrosoftGame.config (set LARP_GAME_DIR); using default shader settings");
+        return larp_hle::settings::prepare_shaders(None).map(|_| false).map_err(Into::into);
+    }
     let Some(root) = roots.into_iter().next() else {
         return larp_hle::settings::prepare_shaders(None).map_err(Into::into);
     };
@@ -938,8 +941,14 @@ fn prepare_settings(cfg: &larp_core::Config, paths: &[PathBuf]) -> Result<bool> 
     title.storage = cfg.data_dir.join(format!("{:08X}", title.id)).join("storage");
     let settings = title.settings_file();
     larp_hle::runtime::set_title(title);
-    larp_hle::settings::prepare_shaders(Some(&settings))
-        .with_context(|| format!("reading shader settings at {}", settings.display()))
+    // Gameplay warns about and ignores a damaged settings file; so does preparation.
+    match larp_hle::settings::prepare_shaders(Some(&settings)) {
+        Ok(found) => Ok(found),
+        Err(e) => {
+            eprintln!("ignoring unreadable shader settings at {}: {e}", settings.display());
+            larp_hle::settings::prepare_shaders(None).map(|_| false).map_err(Into::into)
+        }
+    }
 }
 
 /// Every shader container in the files under `paths`, by its bytes.
@@ -977,13 +986,25 @@ pub fn prepare_shaders(
 ) -> Result<()> {
     use std::io::Write as _;
 
+    // `LARP_PREPARE_PIPELINES=0` keeps shader translation but skips replay.
+    let pipelines = pipelines
+        && !matches!(std::env::var("LARP_PREPARE_PIPELINES").as_deref().map(str::trim), Ok("0" | "off" | "false"));
     let paths = crate::default_paths(paths)?;
     let cfg = larp_core::Config::load()?;
     larp_gpu::pipeline::check_shader_cache_available(&cfg.cache_dir)?;
     let settings_found = prepare_settings(&cfg, &paths)?;
     let replay_enabled = if pipelines {
-        let list_found = larp_gpu::pipeline::check_recorded_list(&cfg.cache_dir.join("pipelines"))?;
-        if !list_found { println!("PIPELINE_UNAVAILABLE missing-list"); }
+        let list_found = match larp_gpu::pipeline::check_recorded_list(&cfg.cache_dir.join("pipelines")) {
+            Ok(found) => {
+                if !found { println!("PIPELINE_UNAVAILABLE missing-list"); }
+                found
+            }
+            Err(e) => {
+                eprintln!("recorded pipeline list is unusable: {e:#}");
+                println!("PIPELINE_UNAVAILABLE invalid-list");
+                false
+            }
+        };
         if !settings_found { println!("PIPELINE_UNAVAILABLE missing-settings"); }
         list_found && settings_found
     } else { false };
@@ -1066,9 +1087,19 @@ pub fn prepare_shaders(
         );
     }
     if let Some(e) = store_failed {
-        return Err(e).context("storing recorded pipeline shader containers");
+        // The next start simply makes those pipelines itself.
+        eprintln!("storing recorded pipeline shader containers failed: {e}");
     }
-    let replay = replay_enabled.then(|| larp_gpu::pipeline::OfflineReplay::open(replay_progress)).transpose()?;
+    let replay = if replay_enabled {
+        match larp_gpu::pipeline::OfflineReplay::open(replay_progress) {
+            Ok(replay) => Some(replay),
+            Err(e) => {
+                eprintln!("recorded pipeline replay is unusable: {e:#}");
+                println!("PIPELINE_UNAVAILABLE invalid-recorded-files");
+                None
+            }
+        }
+    } else { None };
 
     let total = seen.len();
     println!("PROGRESS 0/{total}");
@@ -1219,7 +1250,7 @@ mod tests {
         let settings = cfg.data_dir.join("1234ABCD").join("settings.ini");
         std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
         std::fs::write(&settings, "vignette = corrupted").unwrap();
-        assert!(prepare_settings(&cfg, &[]).is_err(), "corruption is not missing-settings fallback");
+        assert!(!prepare_settings(&cfg, &[]).unwrap(), "corruption falls back to defaults and disables replay");
         std::fs::write(&settings, "vignette = off").unwrap();
         assert!(prepare_settings(&cfg, &[]).unwrap());
         std::fs::remove_dir_all(root).unwrap();

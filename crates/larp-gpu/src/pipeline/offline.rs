@@ -142,6 +142,8 @@ pub struct ReplayReport {
     pub amd_skipped: usize,
     pub sampler_skipped: usize,
     pub missing_containers: usize,
+    /// Recorded pipelines the host refused to make; gameplay tolerates these.
+    pub failed: usize,
 }
 
 impl ReplayReport {
@@ -150,6 +152,8 @@ impl ReplayReport {
             Some("missing-containers")
         } else if self.sampler_skipped > 0 {
             Some("process-specific-samplers")
+        } else if self.failed > 0 {
+            Some("failed-pipelines")
         } else if self.reusable == 0 {
             Some("no-eligible-pipelines")
         } else {
@@ -377,13 +381,16 @@ impl OfflineReplay {
         );
         (self.progress)(completed, self.jobs.len());
         let errors = self.errors.lock().unwrap_or_else(|e| e.into_inner());
-        ensure!(
-            errors.is_empty(),
-            "{} of {} recorded pipeline attempts failed; first: {}",
-            errors.len(),
-            self.jobs.len(),
-            errors.first().map_or("", String::as_str)
-        );
+        // One refused pipeline among thousands is not fatal: gameplay makes it
+        // itself. Report it as partial so Play is never blocked by it.
+        if let Some(first) = errors.first() {
+            eprintln!(
+                "{} of {} recorded pipeline attempts failed; first: {first}",
+                errors.len(),
+                self.jobs.len()
+            );
+        }
+        self.report.lock().unwrap_or_else(|e| e.into_inner()).failed = errors.len();
         if let Some(result) = super::manifest::flush() {
             result.context("persisting offline pipeline manifest")?;
         }
@@ -510,8 +517,11 @@ mod tests {
             sampler_skipped: 1,
             amd_skipped: 1,
             missing_containers: 0,
+            failed: 0,
         };
         assert_eq!(partial.unavailable(), Some("process-specific-samplers"));
+        let refused = ReplayReport { sampler_skipped: 0, failed: 1, ..partial };
+        assert_eq!(refused.unavailable(), Some("failed-pipelines"));
         let eligible = ReplayReport {
             sampler_skipped: 0,
             ..partial
