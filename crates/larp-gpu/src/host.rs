@@ -1700,6 +1700,9 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
         // SAFETY: a plain query.
         if let Err(e) = unsafe { host.device.GetDeviceRemovedReason() } {
             removed = true;
+            // Keep the device reason visible even after long command dumps
+            // or secondary allocation errors on the suspended device.
+            tracing::error!(reason = %e, "D3D12 device removal reason");
             text.push_str(&format!("; device removed: {e}"));
             log_removal_context();
         }
@@ -1808,19 +1811,24 @@ fn create() -> windows::core::Result<Host> {
             if D3D12GetDebugInterface(&mut dred).is_ok()
                 && let Some(dred) = dred
             {
-                if dred_on() {
+                let breadcrumbs = dred_mode() != DredMode::PageFaults;
+                if breadcrumbs {
                     dred.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
                 }
                 dred.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-                tracing::info!(
-                    breadcrumbs = dred_on(),
-                    "D3D12 device-removed data on (LARP_D3D12_DRED{})",
-                    if !dred_on() { "=hw: page faults only" } else { "" }
-                );
+                tracing::info!(breadcrumbs, markers = dred_on(), "D3D12 device removal diagnostics enabled");
+            } else {
+                tracing::warn!("D3D12 device removal diagnostics requested but unavailable");
             }
         }
         let mut device: Option<ID3D12Device> = None;
-        D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        // The system's choice, which Windows keeps by the program's path;
+        // `LARP_GPU=high`: the card with the most memory, whatever that says
+        // (with no display on, Windows puts the processor's graphics first
+        // even where high performance is asked for).
+        let fastest = std::env::var("LARP_GPU").is_ok_and(|v| v.trim().eq_ignore_ascii_case("high"));
+        let adapter = if fastest { roomiest_card() } else { None };
+        D3D12CreateDevice(adapter.as_ref(), D3D_FEATURE_LEVEL_12_0, &mut device)?;
         let device = device.ok_or_else(windows::core::Error::empty)?;
         // Before any swap chain is made (skip Streamline if Intel XeSS FG is requested).
         if !crate::xefg::on() {
@@ -1918,6 +1926,8 @@ fn create() -> windows::core::Result<Host> {
                 wine,
                 bvh_fences = larp_shader::emit::bvh_fences_enabled(),
                 heap_first_lane = larp_shader::emit::heap_first_lane_enabled(),
+                uniform_first_lane = larp_shader::emit::uniform_first_lane_enabled(),
+                loop_exit = larp_shader::emit::loop_exit_enabled(),
                 coherent_views = larp_shader::emit::coherent_views_enabled(),
                 no_live_quads = larp_shader::emit::no_live_quads(),
                 kills_go_on = larp_shader::emit::kills_go_on_key().as_deref().unwrap_or("off"),
@@ -2783,28 +2793,67 @@ fn tiles_after_copies() -> bool {
     *ON.get_or_init(|| std::env::var("LARP_TILES_AFTER_COPIES").map_or(true, |v| v.trim() != "0"))
 }
 
-/// Whether device-removed data is on (`LARP_D3D12_DRED`, in every
-/// build): the runtime keeps each list's commands by kind and how far the
-/// card came in it, and names what a faulting address lies in. A diagnostics
-/// build notes every command for it ([`HostList::note_op`]); a build
-/// without, the program of each of the title's draws and dispatches
-/// ([`HostList::note_program`]), so the report of either names the programs
-/// the card stood in.
-/// `LARP_D3D12_DRED=hw` is the lighter mode ([`dred_hw`]), not this.
-pub(crate) fn dred_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var_os("LARP_D3D12_DRED")
-            .is_some_and(|v| !v.to_string_lossy().trim().eq_ignore_ascii_case("hw"))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DredMode {
+    Off,
+    PageFaults,
+    Auto,
+    Full,
+}
+
+fn parse_dred(value: Option<&str>) -> DredMode {
+    match value.map(str::trim) {
+        None => DredMode::Off,
+        Some(v)
+            if v.is_empty() || ["0", "off", "false"].iter().any(|off| v.eq_ignore_ascii_case(off)) =>
+        {
+            DredMode::Off
+        }
+        Some(v) if v.eq_ignore_ascii_case("hw") => DredMode::PageFaults,
+        Some(v) if v.eq_ignore_ascii_case("auto") => DredMode::Auto,
+        Some(_) => DredMode::Full,
+    }
+}
+
+fn dred_mode() -> DredMode {
+    static MODE: OnceLock<DredMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let value = std::env::var_os("LARP_D3D12_DRED");
+        parse_dred(value.as_ref().map(|v| v.to_string_lossy()).as_deref())
     })
 }
 
-/// Hardware DRED (auto-breadcrumbs + page-fault allocation data + resource
-/// names) without disabling `fold_barriers` / `can_park` or emitting markers:
-/// enabled by either `LARP_D3D12_DRED=1` or `LARP_D3D12_DRED=hw`.
+/// Only full DRED inserts per-command markers and changes barrier folding
+/// and list parking. Safe start uses D3D12's automatic breadcrumbs alone
+/// alongside page-fault reporting.
+pub(crate) fn dred_on() -> bool {
+    dred_mode() == DredMode::Full
+}
+
 pub(crate) fn dred_hw_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_D3D12_DRED").is_some())
+    dred_mode() != DredMode::Off
+}
+
+fn dred_names_on() -> bool {
+    dred_names_on_mode(dred_mode())
+}
+
+#[test]
+fn automatic_breadcrumbs_are_distinct_from_full_markers_and_faults_only() {
+    assert_eq!(parse_dred(None), DredMode::Off);
+    for off in ["0", "off", "false", ""] {
+        assert_eq!(parse_dred(Some(off)), DredMode::Off);
+    }
+    assert_eq!(parse_dred(Some(" HW ")), DredMode::PageFaults);
+    assert_eq!(parse_dred(Some("Auto")), DredMode::Auto);
+    assert_eq!(parse_dred(Some("1")), DredMode::Full);
+    assert!(!dred_names_on_mode(DredMode::Auto));
+    assert!(dred_names_on_mode(DredMode::PageFaults));
+    assert!(dred_names_on_mode(DredMode::Full));
+}
+
+fn dred_names_on_mode(mode: DredMode) -> bool {
+    matches!(mode, DredMode::PageFaults | DredMode::Full)
 }
 
 /// Indirect mesh dispatches since the last frame line: the largest group
@@ -2888,7 +2937,7 @@ fn aftermath_wanted() -> bool {
 pub(crate) fn names_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        dred_hw_on() || aftermath_wanted() || std::env::var_os("LARP_NAME_OBJECTS").is_some()
+        dred_names_on() || aftermath_wanted() || std::env::var_os("LARP_NAME_OBJECTS").is_some()
     })
 }
 
@@ -11267,7 +11316,11 @@ impl Host {
     fn removal_data(&self, runs: &[&HostList]) -> String {
         let Ok(dred) = self.device.cast::<ID3D12DeviceRemovedExtendedData1>() else {
             // vkd3d-proton has only the settings, as stubs: no data.
-            return if dred_hw_on() { "; no device-removed data from this D3D12".to_owned() } else { String::new() };
+            return if dred_hw_on() {
+                "; no device-removed data or breadcrumbs from this D3D12".to_owned()
+            } else {
+                String::new()
+            };
         };
         let mut text = String::new();
         let mut fault_va = None;
@@ -11322,6 +11375,10 @@ impl Host {
                 let index = runs.iter().position(|r| Some(r.list.as_raw()) == ours);
                 progress.push(format!("{done}/{} {index:?}", p.BreadcrumbCount));
                 node = p.pNext;
+            }
+            if progress.is_empty() {
+                text.push_str("; no breadcrumb lists returned");
+                return text;
             }
             text.push_str(&format!("; breadcrumbs (done/count, list) {progress:?}"));
             let mut plain = crumbs.pHeadAutoBreadcrumbNode;
@@ -17817,6 +17874,39 @@ fn resolve_layouts_for_read_copy(
         resolved
     } else {
         all.map(|layout| vec![(crate::barriers::WHOLE, layout)])
+    }
+}
+
+/// The place of the card with the most memory of its own among `cards`
+/// (whether it is a software one, its memory).
+fn most_memory(cards: &[(bool, usize)]) -> Option<usize> {
+    (0..cards.len()).filter(|&i| !cards[i].0).max_by_key(|&i| cards[i].1)
+}
+
+/// The card `LARP_GPU=high` asks for.
+fn roomiest_card() -> Option<windows::core::IUnknown> {
+    // SAFETY: plain DXGI calls.
+    let cards: Vec<(IDXGIAdapter1, DXGI_ADAPTER_DESC1)> = unsafe {
+        let factory = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
+        (0..).map_while(|i| factory.EnumAdapters1(i).ok()).filter_map(|a| a.GetDesc1().ok().map(|d| (a, d))).collect()
+    };
+    let software = |d: &DXGI_ADAPTER_DESC1| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
+    let best = most_memory(&cards.iter().map(|(_, d)| (software(d), d.DedicatedVideoMemory)).collect::<Vec<_>>())?;
+    let (card, desc) = &cards[best];
+    let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+    tracing::info!(card = String::from_utf16_lossy(&desc.Description[..end]), "LARP_GPU=high: the card with the most memory");
+    card.cast().ok()
+}
+
+#[cfg(test)]
+mod card_choice_tests {
+    #[test]
+    fn the_roomiest_card_is_the_one_with_the_most_memory_of_its_own() {
+        // As Windows lists them with no display on: the processor's graphics first.
+        let (software, card) = (true, false);
+        assert_eq!(super::most_memory(&[(card, 485), (card, 24516), (software, 0)]), Some(1));
+        assert_eq!(super::most_memory(&[(software, 99999), (card, 485)]), Some(1));
+        assert_eq!(super::most_memory(&[(software, 0)]), None);
     }
 }
 
