@@ -53,6 +53,7 @@ Upscaling, frame generation and the other settings are in the in-game **F10** me
 
 - Claude Code, Codex and other agents that run commands: copy the folder to your skills folder (Claude Code: `%USERPROFILE%\.claude\skills\vodka-rdna-fix`), or tell the agent "read `<release folder>\vodka-rdna-fix\SKILL.md` and follow it", and describe the problem.
 - A chat app: upload `SKILL.md` and `switches.md`, describe the problem, and run the commands it gives you in PowerShell.
+- Step by step, and which logs to send without an AI: `vodka-rdna-fix\HOW-TO-USE.md`.
 
 ## Community
 

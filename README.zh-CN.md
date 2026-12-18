@@ -52,6 +52,7 @@
 
 - Claude Code、Codex 等能运行命令的 AI：把这个文件夹复制到 skills 目录（Claude Code 是 `%USERPROFILE%\.claude\skills\vodka-rdna-fix`），或者直接告诉它"读 `<发布包文件夹>\vodka-rdna-fix\SKILL.md` 并照做"，再描述问题。
 - 聊天类 AI：上传 `SKILL.md` 和 `switches.md`，描述问题，然后在 PowerShell 里运行它给你的命令。
+- 详细步骤，以及不用 AI 时要发哪些日志：`vodka-rdna-fix\HOW-TO-USE.zh-CN.md`。
 
 ### 手动 FSR 2× 帧生成的自适应帧调度（实验性）
 

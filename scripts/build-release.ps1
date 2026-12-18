@@ -276,7 +276,7 @@ $subfolders = @{
     'licenses' = '^(D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS)\.txt$'
     'pipelines-list' = '^(created-pipelines\.bin|quad-pipelines\.txt)$'
     # The troubleshooting skill for a player's own AI (.claude/skills/vodka-rdna-fix).
-    'vodka-rdna-fix' = '^(SKILL\.md|switches\.md|collect\.ps1|switch\.ps1)$'
+    'vodka-rdna-fix' = '^(SKILL\.md|switches\.md|collect\.ps1|switch\.ps1|HOW-TO-USE(\.zh-CN)?\.md)$'
 }
 $copies = [ordered]@{
     'LICENSE' = 'LICENSE'
@@ -293,6 +293,8 @@ $copies = [ordered]@{
     'vodka-rdna-fix/collect.ps1' = '.claude\skills\vodka-rdna-fix\collect.ps1'
     'vodka-rdna-fix/switch.ps1' = '.claude\skills\vodka-rdna-fix\switch.ps1'
     'vodka-rdna-fix/switches.md' = '.claude\skills\vodka-rdna-fix\switches.md'
+    'vodka-rdna-fix/HOW-TO-USE.md' = '.claude\skills\vodka-rdna-fix\HOW-TO-USE.md'
+    'vodka-rdna-fix/HOW-TO-USE.zh-CN.md' = '.claude\skills\vodka-rdna-fix\HOW-TO-USE.zh-CN.md'
 }
 # The list of the game's pipelines, when the owner put one in pipelines-list/ (not in the
 # repository; see pipelines-list/README.md): hashes and render state only. Its shaders
