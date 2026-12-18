@@ -47,6 +47,9 @@ pub enum Target {
     /// Which sharpening filter runs on DLSS output (`larp_gpu::sharpen`):
     /// 0 AMD RCAS (default), 1 AMD CAS.
     Sharpener,
+    /// The FSR upscaler version (`larp_gpu::fsr::ask_version`): 4 or 3.1;
+    /// by default FSR 4 on an RX 9000 card (RDNA 4), else FSR 3.1.
+    FsrVersion,
     /// DLSS Ray Reconstruction: 0 off, 1 on.
     RayReconstruction,
     /// The pictures frame generation makes to each of the title's frames
@@ -92,6 +95,7 @@ impl Target {
             Target::Sharpening => Some("0.2"),
             Target::RayReconstruction => Some("off"),
             Target::Sharpener => Some("rcas"),
+            Target::FsrVersion => Some("4 on RX 9000 cards, else 3.1"),
             Target::Reflex => Some("on"),
             Target::AntiLag => Some("on"),
             Target::FrameWarp => Some("off"),
@@ -118,6 +122,7 @@ impl Target {
             | Target::Upscaler
             | Target::Sharpening
             | Target::Sharpener
+            | Target::FsrVersion
             | Target::RayReconstruction
             | Target::FrameGeneration
             | Target::FrameGenerator
@@ -486,6 +491,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("rcas", 0.0), c("cas", 1.0)],
         when: When::Now,
         env: Some("LARP_SHARPENER"),
+    },
+    Setting {
+        key: "fsr_version",
+        page: Page::Picture,
+        label: "FSR version",
+        about: "Which AMD FSR upscaler runs while FSR upscales: FSR 4 or FSR 3.1. By default FSR 4 on RX 9000 cards (RDNA 4), else FSR 3.1.",
+        target: Target::FsrVersion,
+        choices: &[c("4", 4.0), c("3.1", 3.1)],
+        when: When::Reset,
+        env: Some("LARP_FSR_VERSION"),
     },
     Setting {
         key: "ray_reconstruction",

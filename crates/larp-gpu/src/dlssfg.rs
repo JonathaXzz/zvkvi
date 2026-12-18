@@ -273,19 +273,47 @@ pub fn ask_generator(which: Option<u32>) {
     );
 }
 
-/// The default generator: XeSS (3) where Streamline's files are not there
-/// (no DLSS frame generation) and Intel's are, since FSR's draws out the
-/// shadow and lower edge of a driven vehicle where XeSS's does not; else 0,
-/// DLSS where it can generate, else FSR.
+/// The default generator: XeSS (3) where Intel's files are there and DLSS
+/// frame generation cannot run (Streamline's files are not there, or the
+/// card is not NVIDIA's), since FSR's draws out the shadow and lower edge of
+/// a driven vehicle where XeSS's does not; else 0, DLSS where it can
+/// generate, else FSR.
 fn auto_generator() -> u32 {
     static PICKED: OnceLock<u32> = OnceLock::new();
     *PICKED.get_or_init(|| {
-        let picked = if !crate::streamline::files_present() && crate::xefg::files_present() { 3 } else { 0 };
+        let streamline = crate::streamline::files_present();
+        // Read before the host device is made (the settings are read first): the adapter
+        // `D3D12CreateDevice` takes by default, the first.
+        let nvidia = streamline && first_adapter_is_nvidia();
+        let picked = auto_generator_of(crate::xefg::files_present(), streamline, nvidia);
         if picked == 3 {
-            tracing::info!("frame generation: the default generator is Intel XeSS (its files are there, Streamline's are not)");
+            tracing::info!(
+                streamline,
+                nvidia,
+                "frame generation: the default generator is Intel XeSS (its files are there, DLSS frame generation cannot run)"
+            );
         }
         picked
     })
+}
+
+/// [`auto_generator`]'s pick from what is there: XeSS's files, Streamline's,
+/// and whether the card is NVIDIA's.
+fn auto_generator_of(xess_files: bool, streamline_files: bool, nvidia: bool) -> u32 {
+    if xess_files && !(streamline_files && nvidia) { 3 } else { 0 }
+}
+
+/// Whether the first adapter (the one `D3D12CreateDevice` takes with none
+/// named) is an NVIDIA card.
+fn first_adapter_is_nvidia() -> bool {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    // SAFETY: DXGI calls on interfaces we own.
+    unsafe {
+        CreateDXGIFactory1::<IDXGIFactory1>()
+            .and_then(|factory| factory.EnumAdapters1(0))
+            .and_then(|adapter| adapter.GetDesc1())
+            .is_ok_and(|desc| desc.VendorId == 0x10de)
+    }
 }
 
 /// Multiplier (`2..=4`) requested via `settings.ini` when `frame_generator = xess`
@@ -3001,7 +3029,15 @@ pub(crate) fn report(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, COPY_SLOTS, CopySlot, camera_cut, copy_slot};
+    use super::{Arc, COPY_SLOTS, CopySlot, auto_generator_of, camera_cut, copy_slot};
+
+    #[test]
+    fn auto_generator_is_xess_unless_dlss_frame_generation_can_run() {
+        assert_eq!(auto_generator_of(true, false, false), 3, "no Streamline");
+        assert_eq!(auto_generator_of(true, true, false), 3, "Streamline's files on an AMD card");
+        assert_eq!(auto_generator_of(true, true, true), 0, "NVIDIA with Streamline: DLSS");
+        assert_eq!(auto_generator_of(false, false, false), 0, "no XeSS files: FSR");
+    }
 
     #[test]
     fn a_camera_jump_is_a_cut_and_a_step_is_not() {
