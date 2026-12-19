@@ -68,6 +68,8 @@ pub mod fsr;
 pub mod nr;
 pub mod xess;
 pub mod xefg;
+mod xepacing;
+mod xeunlock;
 mod fsrfg;
 mod fgcadence;
 mod fgspeed;
