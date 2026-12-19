@@ -106,6 +106,15 @@ pub enum Target {
     StickSensitivity(Stick),
     /// How one of the pad's sticks answers small moves: 0 linear, 1 quadratic.
     StickCurve(Stick),
+    /// The in-game overlays' own look (`larp_gpu::overlay`): the F9 panel's
+    /// size here (`panel_scale`); `larp_hle`'s settings add its corner, the
+    /// F10 menu's size and the overlays' opacity on the same target, told
+    /// apart by key.
+    PanelScale,
+    /// When the performance advisor shows alerts or its limiter bar
+    /// (`larp_gpu::overlay::advisor::Mode`): 0 off, 1 auto (problems only,
+    /// default), 2 always.
+    PerfAlerts,
 }
 
 /// One of neural rendering's look controls ([`Target::NeuralLook`]), as DLSSNR-AMD's own
@@ -168,7 +177,9 @@ impl Target {
             Target::DrawScale
             | Target::CrowdDensity
             | Target::TrafficDensity
-            | Target::StickSensitivity(_) => Some("100%"),
+            | Target::StickSensitivity(_)
+            | Target::PanelScale => Some("100%"),
+            Target::PerfAlerts => Some("auto"),
         }
     }
 
@@ -205,7 +216,9 @@ impl Target {
             | Target::TrafficDensity
             | Target::RainFix
             | Target::StickSensitivity(_)
-            | Target::StickCurve(_) => false,
+            | Target::StickCurve(_)
+            | Target::PanelScale
+            | Target::PerfAlerts => false,
         }
     }
 }
@@ -396,6 +409,10 @@ macro_rules! numbers {
 }
 
 const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
+/// `panel_scale`: the F9 panel's size.
+const PANEL_SCALES: &[Choice] = &[c("75%", 0.75), c("100%", 1.0), c("125%", 1.25), c("150%", 1.50), c("200%", 2.0)];
+/// `perf_alerts`, in the order the launcher and F10 offer them.
+const PERF_ALERTS: &[Choice] = &[c("auto", 1.0), c("always", 2.0), c("off", 0.0)];
 /// Neural rendering's look strengths ([`NeuralLook`]): 0 to 2, 1 the network's own.
 const NEURAL_STRENGTHS: &[Choice] = &[
     c("0", 0.0),
@@ -987,6 +1004,26 @@ pub const SETTINGS: &[Setting] = &[
         choices: DENSITY_SCALE,
         when: When::Now,
         env: Some("LARP_TRAFFIC_DENSITY"),
+    },
+    Setting {
+        key: "panel_scale",
+        page: Page::Picture,
+        label: "Performance overlay size",
+        about: "Resize the F9 performance overlay and its text. Large sizes shrink to fit the screen.",
+        target: Target::PanelScale,
+        choices: PANEL_SCALES,
+        when: When::Now,
+        env: Some("LARP_PANEL_SCALE"),
+    },
+    Setting {
+        key: "perf_alerts",
+        page: Page::Picture,
+        label: "Perf Alerts",
+        about: "Auto warns only when VRAM, memory or shader compiling hurts FPS (F11 hides it). Always shows what limits FPS at the top. Off: none.",
+        target: Target::PerfAlerts,
+        choices: PERF_ALERTS,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "scaling_mode",

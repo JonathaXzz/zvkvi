@@ -7,7 +7,6 @@
 
 use std::sync::OnceLock;
 
-use larp_game::settings::When;
 
 fn is_zh_tag(tag: &str) -> bool {
     let t = tag.trim();
@@ -214,6 +213,20 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
         "traffic_density" => (
             "车流密度",
             "实时缩放道路与停放车辆生成密度 (0% 至 150%)，可降低 CPU 模拟与渲染负载 (1.0.2.1)。",
+        ),
+        "panel_scale" => (
+            "性能浮层大小",
+            "F9 性能浮层及其文字的大小。过大时会自动缩小以适应屏幕。",
+        ),
+        "panel_position" => ("性能浮层位置", "F9 性能浮层显示在屏幕的哪个角落。"),
+        "menu_scale" => ("设置菜单大小", "调整 F10 菜单及其文字的大小，菜单始终居中。"),
+        "overlay_opacity" => (
+            "浮层不透明度",
+            "数值越低，F9、F10 与提示背后透出的游戏画面越多；文字保持清晰。",
+        ),
+        "perf_alerts" => (
+            "性能提示",
+            "自动：仅在显存、内存或着色器编译拖低帧率时提醒 (F11 关闭)。始终：在屏幕顶部显示限制帧率的因素。关：不提示。",
         ),
         "scaling_mode" => (
             "游戏原生渲染比例",
@@ -425,20 +438,88 @@ pub(super) fn choice(text: &str) -> String {
     }
 }
 
-/// Chinese description of when a setting change takes effect.
-pub(super) fn when_detail(when: When) -> String {
-    match when {
-        When::Now => "立即生效，无需重启游戏。".to_owned(),
-        When::Reset => "立即生效 (游戏会重置当前渲染帧)。".to_owned(),
-        When::Start(_) => "下次启动游戏时生效 (已保存到 settings.ini)。".to_owned(),
-    }
-}
-
-/// Chinese short badge for the `WHEN_AT` column.
-pub(super) fn when_short(when: When) -> &'static str {
-    match when {
-        When::Now => "立即生效",
-        When::Reset => "立即(重置)",
-        When::Start(_) => "下次启动",
-    }
+/// The redesigned menu's own words ([`super::menu`]), by their English.
+pub(super) fn ui(en: &str) -> Option<&'static str> {
+    Some(match en {
+        // Tabs.
+        "Graphics" => "画面",
+        "Display" => "显示",
+        "Controls" => "控制",
+        "Key bindings" => "按键绑定",
+        "Advanced" => "高级",
+        // Groups.
+        "Image quality" => "画质",
+        "Smoothness and response" => "流畅度与响应",
+        "Detail" => "细节",
+        "Effects" => "特效",
+        "Experimental" => "实验性",
+        "More" => "更多",
+        "Screen" => "屏幕",
+        "Brightness and HDR" => "亮度与 HDR",
+        "Camera" => "镜头",
+        "Overlays" => "浮层",
+        "Controller" => "手柄",
+        "Mouse" => "鼠标",
+        "Keyboard" => "键盘",
+        "Driving" => "驾驶",
+        "On foot" => "步行",
+        "Combat" => "战斗",
+        "Vehicles" => "载具",
+        "Aircraft" => "飞行器",
+        "Phone and menus" => "手机与菜单",
+        "Minigames" => "小游戏",
+        "Layouts and defaults" => "键位预设与默认",
+        "Rendering" => "渲染",
+        "Engine overrides" => "引擎覆盖",
+        "Console settings that were never tested on PC. Some do nothing, and some can break the picture." => {
+            "游戏内部读取的主机设置，在 PC 上的效果尚未验证。有些无效，有些可能破坏画面。"
+        }
+        "Shadows and ray tracing" => "阴影与光线追踪",
+        "Lighting and fog" => "光照与雾",
+        "Water and reflections" => "水面与反射",
+        "Textures and distance" => "纹理与距离",
+        "World, vehicles and people" => "世界、载具与人物",
+        // Hints and facts.
+        "Cancel" => "取消",
+        "Clear" => "清除",
+        "Hide" => "隐藏",
+        "Move" => "移动",
+        "Change" => "修改",
+        "Next tab" => "下一页",
+        "Game" => "游戏",
+        "Environment" => "环境变量",
+        "Next start" => "下次启动",
+        "Now" => "立即生效",
+        "Now, the picture resets once" => "立即生效 (画面重置一次)",
+        "Now, saved to bindings.ini" => "立即生效，保存到 bindings.ini",
+        "Applies" => "生效",
+        "Default" => "默认",
+        "Press again to reset" => "再按一次以重置",
+        "Press a key" => "请按键",
+        "Apply" => "应用",
+        "Reset" => "重置",
+        "File:" => "文件:",
+        "This run:" => "本次运行值:",
+        "No hooks for this build: the title's settings are not changed." => "当前游戏版本无设置钩子：无法修改游戏内设置。",
+        "Press any keyboard key or Mouse1..Mouse5 to bind. Esc cancels; Delete clears." => {
+            "按任意键盘按键或鼠标1..5键进行绑定。Esc 取消；Delete 清除绑定。"
+        }
+        // Statuses.
+        "Rebind cancelled." => "已取消改键。",
+        "Bound to" => "已绑定到",
+        "Binding cleared." => "已清除绑定。",
+        "Reset all controls to defaults." => "已恢复全部默认控制设置。",
+        "Layout preset applied." => "已应用键位预设。",
+        "Mouse & Keyboard inactive (check Enabled=1 or bindings.ini syntax)." => {
+            "键鼠控制未启用 (请检查 Enabled=1 或 bindings.ini 语法)。"
+        }
+        "Could not save bindings.ini." => "保存 bindings.ini 失败。",
+        "Could not save settings.ini. Check file access and try again." => "保存 settings.ini 失败，请检查文件权限后重试。",
+        ", from the next start" => "，下次启动生效",
+        // The panel's own words (`larp_overlay::settings::Labels`).
+        "Close" => "关闭",
+        "VRAM in use" => "显存占用",
+        "Reset to default" => "恢复默认",
+        _ => return None,
+    })
 }

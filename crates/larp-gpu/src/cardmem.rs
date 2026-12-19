@@ -494,13 +494,15 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64) {
         .join(", ");
     let free = mb(a.free[crate::hostmem::Place::Card as usize]);
     // What only grows, said with the rest so a long run's lines show a
-    // leak's size: the textures made for placed views, the idle host lists,
-    // and the process's own memory.
+    // leak's size: the textures made for placed views (still mapped, and
+    // unmapped ones a holder of their host copy keeps), the idle host
+    // lists, and the process's own memory.
     let [placed, placed_hosted, placed_bytes] = crate::resource::placed_census();
     tracing::info!(
         placed_textures = placed,
         placed_hosted,
         placed_hosted_mb = mb(placed_bytes),
+        placed_evicted_held = crate::resource::placed_evicted_held(),
         idle_lists = crate::list::idle_lists(),
         pooled_allocators = crate::allocators::pooled(),
         loose_windows = crate::shadow::loose_windows(),

@@ -1446,15 +1446,16 @@ impl Presenting {
                     }
                 }
                 if !amd_ui && crate::overlay::shown() {
-                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                     panel = crate::overlay::record(host, list, &back, format, size[0], size[1]);
                 }
                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
             }
         });
-        if let Some(panel) = panel {
-            // Until that list has run (or at once, if it did not).
-            self.retire(Box::new(panel));
+        // Until that list has run. A list that did not run drops the
+        // batch, so a first upload in it is recorded again.
+        if ran && let Some(panel) = panel {
+            self.retire(Box::new(panel.submitted()));
         }
         ran
     }
