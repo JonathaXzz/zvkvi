@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **XeSS frame generation 3x and 4x on AMD and NVIDIA cards**: Intel's `libxess_fg.dll` generates at most one frame off Intel Arc. For the build the runtime download installs (1.3.1.78, XeSS SDK 3.0.2) that cap is now lifted in memory before its swap chain is made, up to three generated frames (4x). Each generated frame also gets a time slot of its own, so 3x and 4x do not show up as a clump of frames followed by a gap. Any other build keeps Intel's 2x. Ported from HJY-hajiyang/VDL-FSR (GPL-3.0), after OptiScaler / AMD-NR's XeFGUnlock and XeFGPacing. `LARP_XESS_MFG_UNLOCK=0` keeps Intel's cap; `LARP_XESS_FG_PACING=0` leaves the frame times to Intel's library.
+- **F10 switches XeSS frame generation between 2x, 3x, 4x and Off at once**, once XeSS was chosen at startup. Before this, only Off applied in game. The launcher no longer turns 3x and 4x into 2x for XeSS on AMD and NVIDIA cards.
+
 ## 1.4.2 — faster AMD shaders, RDNA 4 ray-query crash fix, visual-quality fixes, pipelines prepared before launch, FSR version option
 
 The release build of 1.4.2-pre.4 with everything merged into main after it. It brings together 1.4.2-pre.1 to 1.4.2-pre.4 below and the changes here.

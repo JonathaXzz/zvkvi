@@ -40,3 +40,15 @@ pub(crate) fn note(us: u64) {
         }
     }
 }
+
+/// Starts a segment: a line `# <label>` among the times, flushed, so a
+/// summary can split a run (the input script's `mark`). Nothing when
+/// `LARP_FRAMETIMES` is unset or no frame was presented yet.
+pub fn mark(label: &str) {
+    let mut out = OUT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((w, flushed)) = out.as_mut() {
+        let _ = writeln!(w, "# {label}");
+        let _ = w.flush();
+        *flushed = Instant::now();
+    }
+}

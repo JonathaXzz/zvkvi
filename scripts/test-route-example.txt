@@ -1,0 +1,41 @@
+# An example route for test-route.ps1 (LARP_INPUT_SCRIPT). Usually you record a route instead
+# (test-route.ps1 -Record): this one shows the steps. Buttons are the controller's; change them
+# to the game's own layout. Times with w count from the world's first tick, so each step lands
+# at the same moment of play however long the start took.
+
+0s until-world a 1500        # the start screen: press A every 1.5 s until the world is up
+
+w0 mark settle               # frame times from here are the "settle" segment
+w15 shot start               # the start spot, after 15 s of streaming
+
+w15 mark walk
+w15 stick l 0 1              # walk forward
+w20 stick r 0.6 0            # turn the camera right while walking
+w21 stick r 0 0
+w21 down a                   # sprint
+w25 up a
+w25 press x                  # jump
+w27 stick l 0 0
+w27.5 shot after-walk
+
+w28 mark shoot
+w28 trigger l 1              # aim
+w29 shot aim
+w29 trigger r 1              # fire for 2 s
+w31 trigger r 0
+w31 trigger l 0
+w32 shot after-shoot         # muzzle flash, decals, smoke
+
+w33 mark drive
+w33 press y                  # get into the car beside you
+w37 trigger r 1              # accelerate
+w42 stick l -0.6 0           # turn left
+w44 stick l 0 0
+w50 trigger r 0
+w50 trigger l 1              # brake
+w53 trigger l 0
+w53 shot drive-end
+
+w55 mark idle                # stand still: a steady scene for frame times
+w70 shot idle-end
+w71 done                     # test-route.ps1 closes the game
