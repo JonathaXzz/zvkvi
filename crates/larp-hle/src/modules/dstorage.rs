@@ -34,6 +34,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use larp_formats::bcpack::{self, Tables};
 use larp_gpu::mips::Destination;
 
+mod retry;
 mod stats;
 mod store;
 
@@ -1363,7 +1364,15 @@ fn unpack(request: &Request, bc: u8, tables: Option<&Tables>, source: &[u8], out
         Some(tables) => stats::timed(Phase::Unpack, || bcpack::decode(bc, source, out, tables))
             .map(|()| out.len())
             .map_err(|e| fail(request, INVALID_DATA, &e.to_string())),
-        None => inflate(source, out).map_err(|hr| fail(request, hr, "zlib")),
+        // A plain file read that does not inflate is read again past the
+        // file cache before the request fails (`retry`). A failed retry
+        // keeps the first decoder's result.
+        None => inflate(source, out).or_else(|hr| {
+            retry::recover(request, source, out).map_err(|why| {
+                tracing::debug!(why, "dstorage: archive retry did not recover the record");
+                fail(request, hr, "zlib")
+            })
+        }),
     }
 }
 

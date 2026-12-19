@@ -47,6 +47,9 @@ pub enum Target {
     /// Which sharpening filter runs on DLSS output (`larp_gpu::sharpen`):
     /// 0 AMD RCAS (default), 1 AMD CAS.
     Sharpener,
+    /// The FSR upscaler version (`larp_gpu::fsr::ask_version`): 4 or 3.1;
+    /// by default FSR 4 on an RX 9000 card (RDNA 4), else FSR 3.1.
+    FsrVersion,
     /// DLSS Ray Reconstruction: 0 off, 1 on.
     RayReconstruction,
     /// Neural rendering on FSR's or XeSS's output (`larp_gpu::nr`): 0 off, 1 on.
@@ -85,6 +88,9 @@ pub enum Target {
     CrowdDensity,
     /// Live road & parked vehicle traffic density multiplier (`larp_hle::population`).
     TrafficDensity,
+    /// Live override of the launcher's Rain fix (`apps/larp` `rain.rs`); its
+    /// default follows `LARP_RAIN_FIX`.
+    RainFix,
 }
 
 impl Target {
@@ -102,6 +108,7 @@ impl Target {
             Target::NeuralRenderingScale => Some("100%"),
             Target::NeuralReuse => Some("off"),
             Target::Sharpener => Some("rcas"),
+            Target::FsrVersion => Some("4 on RX 9000 cards, else 3.1"),
             Target::Reflex => Some("on"),
             Target::AntiLag => Some("on"),
             Target::FrameWarp => Some("off"),
@@ -113,6 +120,7 @@ impl Target {
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
+            Target::RainFix => Some("launcher"),
         }
     }
 
@@ -128,6 +136,7 @@ impl Target {
             | Target::Upscaler
             | Target::Sharpening
             | Target::Sharpener
+            | Target::FsrVersion
             | Target::RayReconstruction
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
@@ -141,7 +150,8 @@ impl Target {
             | Target::DisplayMode
             | Target::Hdr
             | Target::CrowdDensity
-            | Target::TrafficDensity => false,
+            | Target::TrafficDensity
+            | Target::RainFix => false,
         }
     }
 }
@@ -196,7 +206,8 @@ pub fn title_lists(width: u32, height: u32) -> bool {
 /// for a `width` x `height` output, for the back-buffer budget: 3840x2160
 /// for the sizes it lists; for any other, the size `larp-ultrawide` lays
 /// the UI out at (4K proportions: at least 3840x2160 both ways, so
-/// 3840x2400 at 16:10), which on Series S its patches size the plane's
+/// 3840x2400 at 16:10, and 1% more where the output is that big already:
+/// 3878x2424 at 3840x2400), which on Series S its patches size the plane's
 /// target to. (`uiResolution` itself stays 3840x2160: `larp_hle`
 /// `ui_layout`.)
 pub fn ui_plane(width: u32, height: u32) -> (u32, u32) {
@@ -208,9 +219,15 @@ pub fn ui_plane(width: u32, height: u32) -> (u32, u32) {
         .max(3840.0 / w)
         .max(1.0)
         .min(16384.0 / w.max(h));
-    if (k - 1.0).abs() <= 1e-3 {
+    // Its `hud_k` since v0.1.11: off 16:9, an output already at 4K proportions takes the scaled
+    // UI path too, which keeps the pause map's cursor ring centred.
+    let k = if (k - 1.0).abs() > 1e-3 {
+        k
+    } else if u64::from(width) * 9 == u64::from(height) * 16 {
         return (width, height);
-    }
+    } else {
+        1.01
+    };
     ((w * k).round() as u32, (h * k).round() as u32)
 }
 
@@ -502,6 +519,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_SHARPENER"),
     },
     Setting {
+        key: "fsr_version",
+        page: Page::Picture,
+        label: "FSR version",
+        about: "Which AMD FSR upscaler runs while FSR upscales: FSR 4 or FSR 3.1. By default FSR 4 on RX 9000 cards (RDNA 4), else FSR 3.1.",
+        target: Target::FsrVersion,
+        choices: &[c("4", 4.0), c("3.1", 3.1)],
+        when: When::Reset,
+        env: Some("LARP_FSR_VERSION"),
+    },
+    Setting {
         key: "ray_reconstruction",
         page: Page::Picture,
         label: "Ray Reconstruction",
@@ -610,6 +637,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Start("the title's shaders are translated with it once, at start"),
         env: Some("LARP_DEPTH_OF_FIELD"),
+    },
+    Setting {
+        key: "rain_fix",
+        page: Page::Picture,
+        label: "Rain Fix override (F10)",
+        about: "Default follows the launcher. On or Off overrides it immediately. Missions and cutscenes keep their own rain.",
+        target: Target::RainFix,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "swap_face_buttons",
@@ -923,7 +960,10 @@ mod tests {
         }
         assert_eq!(ui_plane(2560, 1600), (3840, 2400));
         assert_eq!(ui_plane(1920, 1200), (3840, 2400));
-        assert_eq!(ui_plane(3840, 2400), (3840, 2400));
+        // At 4K proportions already: 1% more off 16:9, as it is at 16:9.
+        assert_eq!(ui_plane(3840, 2400), (3878, 2424));
+        assert_eq!(ui_plane(5120, 2160), (5171, 2182));
+        assert_eq!(ui_plane(5120, 2880), (5120, 2880));
         assert_eq!(ui_plane(1920, 1080), (3840, 2160));
         assert_eq!(output_choice(" 2560x1600 "), Some((2560, 1600)));
         assert!(!title_lists(2560, 1600));

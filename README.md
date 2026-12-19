@@ -7,7 +7,7 @@
 
 [VODKA](https://github.com/skuza-oss/vodka) made to run on **AMD Radeon cards**. VODKA is skuza's fast fork of `larp`, the Xbox Series compatibility layer, and it supports NVIDIA only: on AMD it crashes while compiling shaders. This fork fixes that. It runs the Xbox Series version of the game on a Windows PC from **your own copy**.
 
-> **This repository contains no game files, game code, game assets, saves, caches, or proprietary SDK binaries.** You need your own copy of the game. The project is independent of the game's developer and publisher, and of VODKA's author.
+> **This repository contains no game files, game assets, saves, caches, or proprietary SDK binaries.** Twelve replacement shaders in `shaders/replace`, also built into `vodka.exe`, come from VODKA and are derived from translations of the game's own shaders. You need your own copy of the game. The project is independent of the game's developer and publisher, and of VODKA's author.
 
 ## Status
 
@@ -32,7 +32,7 @@
 
    The game folder is the one that holds `MicrosoftGame.config` and the executable it names. It is remembered, so later starts need only `.\play.ps1`.
 4. **The first start**
-   - It downloads VODKA's replacement shaders from [VODKA's own v0.6.1 release](https://github.com/skuza-oss/vodka/releases/tag/v0.6.1), and Microsoft's Direct3D 12 runtime and AMD FidelityFX from their publishers (`get-runtimes.ps1`, which checks each file against a pinned SHA-256; the launcher does the same on its Runtimes page). This repository and its releases hold no shaders.
+   - It downloads VODKA's replacement shaders from [VODKA's own v0.6.1 release](https://github.com/skuza-oss/vodka/releases/tag/v0.6.1), and Microsoft's Direct3D 12 runtime and AMD FidelityFX from their publishers (`get-runtimes.ps1`, which checks each file against a pinned SHA-256; the launcher does the same on its Runtimes page). This repository and its releases hold no shader pack: only twelve of these shaders, with a fix for RDNA 4, are built into `vodka.exe` and used on AMD cards in place of the downloaded ones (`LARP_GUARDED_SHADERS=0` turns that off).
    - The release's `play.ps1` and the launcher keep the shaders in `shader-replace` beside `vodka.exe`.
    - Then the game window opens and compiles shaders and pipelines at the start screen. That took about 10 minutes on a Ryzen 7 9800X3D; expect up to 25. Press A (or Enter) at the start screen; the game goes on when the compiling is done.
    - If the game closes during this first start, run `play.ps1` again. What was compiled is kept, and later starts take under a minute.
@@ -48,6 +48,12 @@
 Upscaling, frame generation and the other settings are in the in-game **F10** menu and in `settings.ini` (see the guide below). On AMD use FSR; the DLSS options need an NVIDIA card. The launcher and `play.ps1` share one place for saves and settings, `%APPDATA%\app.vglalala.vodka-rdna\data` (or a `data` folder beside the game's exe, if there is one), and for caches, `%APPDATA%\app.vglalala.vodka-rdna\cache`.
 
 **If something goes wrong**, open an [issue](https://github.com/VGLALALA/vodka-rdna/issues) with your card, driver version and `crashes.log` from the title's folder in that `data` folder.
+
+**Or let your own AI work on it first.** The release's `vodka-rdna-fix` folder is a skill for an AI assistant: it collects the logs of each try, checks the usual causes, searches the game's ~400 `LARP_*` switches (most of them are in no menu) and tests them one at a time in the launcher. What it can't fix, it leaves as a ready-made issue and a zip of logs for us.
+
+- Claude Code, Codex and other agents that run commands: copy the folder to your skills folder (Claude Code: `%USERPROFILE%\.claude\skills\vodka-rdna-fix`), or tell the agent "read `<release folder>\vodka-rdna-fix\SKILL.md` and follow it", and describe the problem.
+- A chat app: upload `SKILL.md` and `switches.md`, describe the problem, and run the commands it gives you in PowerShell.
+- Step by step, and which logs to send without an AI: `vodka-rdna-fix\HOW-TO-USE.md`.
 
 ## Community
 
@@ -83,7 +89,7 @@ VODKA never checked for an AMD card, so none of the workarounds larp's AMD build
   - at most 8 pipeline workers, and the breakable-glass prepass left out (`LARP_AMD_GLASS_PREPASS=1` makes it).
   Each switch takes `0` or `1`; none changes anything on an NVIDIA card.
 - **View heaps of 1,000,000 views** (`LARP_UNCAPPED_VIEWS=1` for the larger heap). The replacement shaders have that heap's slots built in; with the larger heap on AMD, larp's AMD builds found the world black.
-- **Tools**: `LARP_FRAMETIMES=<file>` writes every time between presents; `LARP_PIPELINE_TRACE`, `LARP_PREPARE_ONLY` and `LARP_PREPARE_SAVE` find a shader the driver's compiler crashes on.
+- **Tools**: `LARP_FRAMETIMES=<file>` writes every time between presents; `LARP_PREPARE_ONLY` and `LARP_PREPARE_SAVE` find a shader the driver's compiler crashes on.
 
 ### Testing indirect lighting dispatches
 
@@ -243,6 +249,8 @@ Turn on **Ultrawide** in the launcher's Graphics page (or set `LARP_ULTRAWIDE=1`
 
 **16:10 monitors:** pick a 16:10 size in the launcher's Resolution list (3840x2400, 2560x1600, 1920x1200, 1680x1050 or 1280x800), or set `LARP_RESOLUTION` to one. The title's own mode list is 16:9 only, so these sizes start VI-Ultrawide's resolution, aspect and UI patches at the size you picked, with or without the Ultrawide toggle. `uw-options.ini` is not used with a 16:10 Resolution; VODKA sizes the back buffers and memory pools for the 16:10 output itself. Going back to a 16:9 size or Auto later is fine: a 16:10 size the game saved is put back to the 16:9 size inside it when the patches are not on.
 
+The built-in port includes VI-Ultrawide **v0.1.11**. With Ultrawide on, `safezone_min_x` defaults to **0.5**, including in older files where it is missing or blank, so **Display → Safe Zone** can bring the HUD toward a centered 16:9 area on a 32:9 screen. This is VODKA-RDNA's default, not upstream's: set `safezone_min_x = 0.93` to retain the game's horizontal floor. Explicit values are preserved. `safezone_min_y` stays at the game's floor unless set; both options accept 0.1–0.93. Restart the game after editing the options.
+
 ### Native PC Keyboard & Mouse Controls
 
 VODKA ships with native 1:1 raw mouse aiming, context-aware per-seat driving/boat/aircraft controls, surgical native RAGE actions (`H` headlights, `G` quick throw/detonate, `X` swap camera shoulder, `Ctrl` underwater dive, `RMB` drive-by aim without braking, scroll-wheel weapon switching, 0 ms minigame right-stick detection), PC keyboard key-cap / PlayStation button prompts, and a live in-game **`F10 → Controls`** editor (ported from `CNF-Mouse-Keyboard`, `Night6767/NativeKeyboardandMouse`, `Darner`, and `larpcity/larp`, GPL-3.0-or-later).
@@ -319,11 +327,15 @@ In addition to Sprints 1–8 (which cut D3D12 command-list submissions from **15
 
 ### Offline shader prewarming
 
-To pre-translate shaders into the active `LARP_CACHE_DIR\shaders` cache before launching (also integrated into the GUI launcher):
+To prepare shaders and recorded game pipelines before launching (also used by **Prepare Shaders** and automatic first-start preparation in the GUI launcher):
 
 ```powershell
 .\vodka.exe prepare-shaders 'F:\Games\Xbox Series Title' --pipelines
 ```
+
+Pipeline replay runs alongside shader preparation with a shared worker limit. Lazy mode prepares the recorded startup compute and previously used graphics pipelines; full mode prepares the full list. Replay needs a recorded pipeline list from a previous game run or the release and the game's settings. If either is unavailable, shader preparation continues and reports that pipelines were not prepared. Keep the same executable, GPU, driver, settings and cache for play. The game may still load cached pipelines at startup and compile new ones during play.
+
+If the list or settings are missing, play once to record them, then run **Prepare Shaders** again. Automatic preparation runs only on a first start or when the release ships a new pipeline list, so an unavailable replay never blocks or repeats on Play. Set `LARP_PREPARE_PIPELINES=0` to skip pipeline replay and keep shader translation.
 
 ## Diagnosing long frames
 
@@ -361,7 +373,7 @@ Install Rust via rustup, Visual Studio Build Tools with the C++ x64 workload and
 .\scripts\build-release.ps1
 ```
 
-The script builds `vodka.exe` with `-C target-cpu=x86-64-v3` and `vodka-znver5.exe` with `-C target-cpu=znver5` (in `<TargetDir>\znver5`; `-NoZen5` leaves it out), and writes `dist\vodka-rdna-win64`, its ZIP, and `dist\SHA256SUMS.txt`. The replacement shaders are not part of it: `scripts\shader-pack.sha256` lists VODKA v0.6.1's, which the launcher and `play.ps1` download. Use `-TargetDir` to choose the Cargo output location or `-SkipBuild` to repackage an existing compatible release build. To run a source build, extract the resulting ZIP outside the checkout and follow the quick start.
+The script builds `vodka.exe` with `-C target-cpu=x86-64-v3` and `vodka-znver5.exe` with `-C target-cpu=znver5` (in `<TargetDir>\znver5`; `-NoZen5` leaves it out), and writes `dist\vodka-rdna-win64`, its ZIP, and `dist\SHA256SUMS.txt`. The replacement shaders are not part of it, but for the twelve built into the executables (`apps/larp/src/guarded.rs`): `scripts\shader-pack.sha256` lists VODKA v0.6.1's, which the launcher and `play.ps1` download. Use `-TargetDir` to choose the Cargo output location or `-SkipBuild` to repackage an existing compatible release build. To run a source build, extract the resulting ZIP outside the checkout and follow the quick start.
 
 For a launcher build, install Node.js, pnpm, and WebView2. In `launcher\`, run `pnpm install` and `pnpm tauri build`. The packager bundles the launcher as `vodka-launcher.exe` when available.
 

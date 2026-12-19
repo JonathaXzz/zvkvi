@@ -254,7 +254,8 @@ foreach ($name in $gameExes.Keys) {
 }
 Assert-BuildId 'vodka-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
 
-# No replacement shaders in this repository or its release: the launcher and play.ps1 download
+# No replacement shader files in the release (twelve are built into the executables,
+# apps/larp/src/guarded.rs): the launcher and play.ps1 download
 # VODKA v0.6.1's own (scripts/shader-pack.sha256 lists them). Only that list is shipped.
 $shaderFiles = @()
 
@@ -275,6 +276,8 @@ $subfolders = @{
     'scripts' = '^(get-runtimes\.ps1|shader-pack\.sha256)$'
     'licenses' = '^(D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS)\.txt$'
     'pipelines-list' = '^(created-pipelines\.bin|quad-pipelines\.txt)$'
+    # The troubleshooting skill for a player's own AI (.claude/skills/vodka-rdna-fix).
+    'vodka-rdna-fix' = '^(SKILL\.md|switches\.md|collect\.ps1|switch\.ps1|HOW-TO-USE(\.zh-CN)?\.md)$'
 }
 $copies = [ordered]@{
     'LICENSE' = 'LICENSE'
@@ -287,6 +290,12 @@ $copies = [ordered]@{
     'licenses/D3D12MA-LICENSE.txt' = 'crates\larp-gpu\d3d12ma\LICENSE.txt'
     'licenses/D3D12MA-NOTICES.txt' = 'crates\larp-gpu\d3d12ma\NOTICES.txt'
     'licenses/VI-Ultrawide-CREDITS.txt' = 'crates\larp-ultrawide\CREDITS.txt'
+    'vodka-rdna-fix/SKILL.md' = '.claude\skills\vodka-rdna-fix\SKILL.md'
+    'vodka-rdna-fix/collect.ps1' = '.claude\skills\vodka-rdna-fix\collect.ps1'
+    'vodka-rdna-fix/switch.ps1' = '.claude\skills\vodka-rdna-fix\switch.ps1'
+    'vodka-rdna-fix/switches.md' = '.claude\skills\vodka-rdna-fix\switches.md'
+    'vodka-rdna-fix/HOW-TO-USE.md' = '.claude\skills\vodka-rdna-fix\HOW-TO-USE.md'
+    'vodka-rdna-fix/HOW-TO-USE.zh-CN.md' = '.claude\skills\vodka-rdna-fix\HOW-TO-USE.zh-CN.md'
 }
 # The list of the game's pipelines, when the owner put one in pipelines-list/ (not in the
 # repository; see pipelines-list/README.md): hashes and render state only. Its shaders
@@ -336,6 +345,8 @@ try {
     foreach ($name in $copies.Keys) {
         Copy-Item -LiteralPath (Join-Path $repo $copies[$name]) -Destination (Join-Path $payload $name)
     }
+    # The switch list from this build's own source, not the copy last committed.
+    & (Join-Path $PSScriptRoot 'switch-list.ps1') -Out (Join-Path $payload 'vodka-rdna-fix\switches.md')
     foreach ($shader in $shaderFiles) {
         Copy-Item -LiteralPath $shader.FullName -Destination (Join-Path $payload 'shader-replace')
     }

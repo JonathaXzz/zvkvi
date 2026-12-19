@@ -4864,6 +4864,16 @@ impl State {
             })
         });
         list.bump_indirect_epoch();
+        // D3D12 takes at most 65,535 groups a dimension; more is an invalid
+        // call that can remove the device. X goes in parts where the shader
+        // reads a group base; else, and for Y and Z, it is cut to the limit.
+        let ([x, y, z], clamped) = clamp_direct_dispatch([x, y, z], p.group_base.is_some());
+        if clamped {
+            once!(
+                groups = format_args!("{:?}", asked),
+                "dispatch: over 65,535 groups in a dimension, cut to the limit"
+            );
+        }
         match p.group_base {
             Some((param, dword)) if x > crate::indirect::PART => {
                 // More than the host runs in one dimension: in parts.
@@ -8714,9 +8724,30 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
     }
 }
 
+
+/// A direct dispatch's groups within D3D12's 65,535 a dimension, and
+/// whether any were cut: X stays whole where it goes in parts (the pipeline
+/// reads a group base, [`State::dispatch`]). From upstream vodka.
+fn clamp_direct_dispatch(groups: [u32; 3], has_group_base: bool) -> ([u32; 3], bool) {
+    let limit = crate::indirect::PART;
+    let [x, y, z] = groups;
+    let out = [if has_group_base { x } else { x.min(limit) }, y.min(limit), z.min(limit)];
+    (out, out != groups)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_dispatches_stay_within_the_group_limit() {
+        let max = crate::indirect::PART;
+        assert_eq!(clamp_direct_dispatch([8, 4, 1], false), ([8, 4, 1], false));
+        assert_eq!(clamp_direct_dispatch([max + 1, 1, 1], false), ([max, 1, 1], true));
+        // X goes in parts when the shader reads a group base: kept whole.
+        assert_eq!(clamp_direct_dispatch([max + 1, 1, 1], true), ([max + 1, 1, 1], false));
+        assert_eq!(clamp_direct_dispatch([1, max + 7, u32::MAX], true), ([1, max, max], true));
+    }
 
     #[test]
     fn forgetting_a_heap_drops_only_that_heaps_picks() {

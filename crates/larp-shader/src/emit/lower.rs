@@ -1203,6 +1203,10 @@ struct Lower<'a> {
     report_loop: bool,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
+    /// Loops whose back edges are jumps, tested against [`LOOP_LIMIT`] at a way out of their own
+    /// ([`Self::fold_limits`]): by IR block of that way out, the loop's header and the IR block
+    /// its branch leaves to.
+    folded: HashMap<usize, (usize, usize)>,
     /// What is overridden for this one program ([`super::by_hash`]).
     rules: super::by_hash::Rules,
     /// IR blocks in which the lowering put a group barrier.
@@ -2957,6 +2961,31 @@ pub fn loop_exit_enabled() -> bool {
     amd_switch("LARP_LOOP_EXIT")
 }
 
+/// The DXIL shape of an image access `name` of the console's 2D array dimension: a 2D array
+/// (7), or a cube array (9) where the program in hand samples one there
+/// (`by_hash::CUBE_ARRAYS`). The console has one dimension for both, and its code names a
+/// cube array's texel by the face coordinates and the face plus 8 times the slice.
+fn array_kind(name: &str, offset: usize) -> u8 {
+    if name == "image_sample_lz" && super::by_hash::current_lowering().cube_array_sample == Some(offset) {
+        9
+    } else {
+        7
+    }
+}
+
+/// Whether a console sampler's words 0 and 2 make a rounding point sample: its truncation
+/// bit (word 0, bit 27) clear, with the filter fields of word 2 as upstream vodka tests them.
+fn point_rounds(word0: u32, word2: u32) -> bool {
+    word0 & (1 << 27) == 0 && word2 >> 20 & 0xF == 0 && word2 >> 26 & 3 <= 1
+}
+
+/// `LARP_LOOP_TAILS`: duplicates side-entered join tails inside loops into each predecessor
+/// before latch unification, preventing `StructurizeCFG` from turning tail-merged console
+/// joins into path-id state machines with extra loop-carried VGPRs on AMD hosts.
+pub fn loop_tails_enabled() -> bool {
+    amd_switch("LARP_LOOP_TAILS")
+}
+
 /// Tells the translator that the host GPU is NVIDIA (enables opt-in bit-exact NVIDIA
 /// float forms ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4 / foxhound).
 pub fn set_host_nvidia(on: bool) {
@@ -3950,6 +3979,7 @@ impl<'a> Lower<'a> {
             latch_guard_next: HashMap::new(),
             report_loop: super::loop_report(),
             abort: None,
+            folded: HashMap::new(),
             rules: super::by_hash::current(),
             meets: Vec::new(),
             every: if crate::ir::left(p).is_empty() { None } else { all_lane_blocks(x.st) },
@@ -4702,6 +4732,7 @@ impl<'a> Lower<'a> {
         }
         self.cur = self.s.entry;
         self.find_sections();
+        self.fold_limits();
         self.inputs()?;
         if self.s.pixel && QUAD_MASK.get() {
             let position = self.s.inputs.iter().position(|e| e.kind == 3).expect("declared in `Lower::new`");
@@ -9753,7 +9784,7 @@ impl<'a> Lower<'a> {
                         1 => 2,
                         2 => 4,
                         4 => 6,
-                        5 => 7,
+                        5 => array_kind(un, ui.machine.offset).into(),
                         _ => return Err("an image dimension (cube or MSAA)"),
                     };
                     ((kind | u, 0x409), Some(kind))
@@ -14075,7 +14106,7 @@ impl<'a> Lower<'a> {
                 (5, 3)
             }
             4 => (6, 2),
-            5 => (7, 3),
+            5 => (array_kind(name, inst.machine.offset).into(), 3),
             _ => return Err("an image dimension (cube loads or MSAA)"),
         };
         // Address VGPRs in order.
@@ -14114,6 +14145,8 @@ impl<'a> Lower<'a> {
                 .used_kind(src)
                 .is_some_and(|u| u.kind == ResourceType::Uav);
         let props = (kind | if uav { 0x1000 } else { 0 }, 0x409);
+        // Sampled by a direction: a cube, or a cube array (`array_kind`).
+        let cube = kind == 5 || kind == 9;
         if let Some(op) = name.strip_prefix("image_atomic_") {
             // GLC returns the old value. DXIL implements subtraction by adding
             // the two's complement of the operand at the same width.
@@ -14368,7 +14401,7 @@ impl<'a> Lower<'a> {
             // gradients (x then y) come before the coordinates.
             let spatial = coords - usize::from(kind == 6 || kind == 7);
             // A cube's gradients are the two of its face coordinates.
-            let grads = if kind == 5 { 2 } else { spatial };
+            let grads = if cube { 2 } else { spatial };
             let deriv_regs = if op == 63 {
                 if *a16 {
                     grads.div_ceil(2)
@@ -14388,7 +14421,7 @@ impl<'a> Lower<'a> {
                     l.as_float(x)
                 }
             };
-            if kind == 5 && (*unorm || op == 81) {
+            if cube && (*unorm || op == 81) {
                 return Err("a cube sample with texel coordinates or a level query");
             }
             // The coordinates the host's sampler takes, of the coordinate VGPRs' values `raw`
@@ -14406,9 +14439,12 @@ impl<'a> Lower<'a> {
                     }
                     *slot = to_float(l, x);
                 }
-                if kind == 5 {
-                    let dir = l.cube_direction(cs[0], cs[1], cs[2]);
+                if cube {
+                    let (dir, slice) = l.cube_direction(cs[0], cs[1], cs[2], kind == 9);
                     cs[..3].copy_from_slice(&dir);
+                    if let Some(slice) = slice {
+                        cs[3] = slice;
+                    }
                 }
                 if *unorm {
                     // Texel coordinates: divided by the size of level 0.
@@ -14458,7 +14494,7 @@ impl<'a> Lower<'a> {
                 }
                 return Ok(());
             }
-            let offsets = if kind == 5 {
+            let offsets = if cube {
                 0
             } else {
                 (coords - usize::from(kind == 6 || kind == 7)).min(3)
@@ -14497,6 +14533,61 @@ impl<'a> Lower<'a> {
                         let k26 = self.s.m.i32(26);
                         os[k] = self.s.m.bin(c, Bin::AShr, t, k26);
                     }
+                }
+            }
+            // A console point sampler with its truncation bit clear (word 0, bit 27) rounds
+            // scaled coordinates on a 1/256 texel grid; a host sampler that truncates reads
+            // texel n - 1 at u = n / w on atlases whose size is not a power of two (the sun
+            // shadow's min/max pyramid: lit 16x16 tiles called shadowed). For the programs of
+            // `by_hash::ROUNDED_POINT_SAMPLES`, the spatial coordinates are nudged by 1/512 of
+            // the sampled level's texel, well inside the texel either way (upstream vodka;
+            // larp-more-better #4426).
+            if op == 62
+                && super::by_hash::current_lowering().rounded_points
+                && !*unorm
+                && !cube
+                && let Source::Constant(w) = ss
+                && let [w0, w1, w2, w3, ..] = w[..]
+                && point_rounds(w0, w2)
+            {
+                let (i32t, f32t) = (self.s.t.i32, self.s.t.f32);
+                let dims = self.s.m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
+                let zero = self.s.m.i32(0);
+                let sampler = super::StaticSampler::from_words([w0, w1, w2, w3]);
+                let named_level = name == "image_sample_l";
+                let mip = if sampler.max_lod == 0.0 && sampler.min_lod == 0.0
+                    || !named_level && sampler.mip_lod_bias <= 0.0 && sampler.min_lod == 0.0
+                {
+                    zero
+                } else {
+                    let bias = self.s.m.f32(sampler.mip_lod_bias.to_bits());
+                    let biased = if named_level {
+                        let lod = addr_packed(self, coord_base, coords)?;
+                        let lod = to_float(self, lod);
+                        self.s.m.bin(c, Bin::Add, lod, bias)
+                    } else {
+                        bias
+                    };
+                    let hi = self.s.m.f32(sampler.max_lod.to_bits());
+                    let lo = self.s.m.f32(sampler.min_lod.to_bits());
+                    let lod = self.binary(36, biased, hi); // min
+                    let lod = self.binary(35, lod, lo); // max
+                    let half = self.s.m.f32(0.5f32.to_bits());
+                    let lod = self.s.m.bin(c, Bin::Add, lod, half);
+                    let mip = self.s.m.cast(c, Cast::FpToUi, lod, i32t);
+                    let base = self.s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, zero]);
+                    let levels = self.s.m.extract(c, base, 3);
+                    let one = self.s.m.i32(1);
+                    let last = self.s.m.bin(c, Bin::Sub, levels, one);
+                    self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[mip, last]) // UMin
+                };
+                let d = self.s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, mip]);
+                let step = self.s.m.f32((1.0f32 / 512.0).to_bits());
+                for (k, slot) in cs.iter_mut().enumerate().take(spatial) {
+                    let n = self.s.m.extract(c, d, k as u32);
+                    let n = self.s.m.cast(c, Cast::UiToFp, n, f32t);
+                    let by = self.s.m.bin(c, Bin::SDiv, step, n);
+                    *slot = self.s.m.bin(c, Bin::Add, *slot, by);
                 }
             }
             let mut args = vec![h, sh];
@@ -14546,7 +14637,7 @@ impl<'a> Lower<'a> {
                     let [c0, c1, c2] = lanes.map(|raw| make_coords(self, &raw));
                     let scale = bias.map(|b| self.unary(21, b)); // 2^bias (Exp is base 2)
                     let mut g = vec![fu; 6];
-                    for k in 0..if kind == 5 { 3 } else { spatial } {
+                    for k in 0..if cube { 3 } else { spatial } {
                         let mut dx = self.s.m.bin(c, Bin::Sub, c1[k], c0[k]);
                         let mut dy = self.s.m.bin(c, Bin::Sub, c2[k], c0[k]);
                         if let Some(s) = scale {
@@ -14585,7 +14676,7 @@ impl<'a> Lower<'a> {
                         Some(("sampleLevel.f32", 62))
                     }
                 }
-                63 if kind == 5 => {
+                63 if cube => {
                     // A cube with explicit gradients: the host wants them
                     // as changes of the direction, the console gives the
                     // changes of the face coordinates (the face is one
@@ -14926,7 +15017,9 @@ impl<'a> Lower<'a> {
     /// host's cube sampling turns back into the same texel.
     // shortcut: the view is taken as a cube, not a cube array (whose face
     // operand adds 8 Ã— the slice).
-    fn cube_direction(&mut self, s: V, t: V, face: V) -> [V; 3] {
+    /// With `array`, `face` is the face plus 8 times the slice (a cube array, `array_kind`):
+    /// also the slice, as the host's sampler takes it.
+    fn cube_direction(&mut self, s: V, t: V, face: V, array: bool) -> ([V; 3], Option<V>) {
         let c = self.cur;
         let k = |l: &mut Self, v: f32| l.s.m.f32(v.to_bits());
         let (two, three) = (k(self, 2.0), k(self, 3.0));
@@ -14940,14 +15033,21 @@ impl<'a> Lower<'a> {
             self.s.m.bin(c, Bin::Sub, z, v),
         );
         let (one, mone) = (k(self, 1.0), k(self, -1.0));
-        let f = self.s.m.cast(c, Cast::FpToUi, face, self.s.t.i32);
+        let mut f = self.s.m.cast(c, Cast::FpToUi, face, self.s.t.i32);
+        let mut slice = None;
+        if array {
+            let (three, seven) = (self.s.m.i32(3), self.s.m.i32(7));
+            let n = self.s.m.bin(c, Bin::LShr, f, three);
+            slice = Some(self.s.m.cast(c, Cast::UiToFp, n, self.s.t.f32));
+            f = self.s.m.bin(c, Bin::And, f, seven);
+        }
         // Per face +x, -x, +y, -y, +z, -z.
         let table = [
             [one, mone, u, u, u, nu],
             [nv, nv, one, mone, nv, nv],
             [nu, u, v, nv, one, mone],
         ];
-        table.map(|row| {
+        let dir = table.map(|row| {
             let mut r = row[0];
             for (n, &x) in row.iter().enumerate().skip(1) {
                 let kn = self.s.m.i32(n as u32);
@@ -14955,7 +15055,8 @@ impl<'a> Lower<'a> {
                 r = self.s.m.select(c, is, x, r);
             }
             r
-        })
+        });
+        (dir, slice)
     }
 
     /// A buffer atomic `op` (an `atomicBinOp` operation, or `u32::MAX` for
@@ -15967,6 +16068,15 @@ impl<'a> Lower<'a> {
             .last()
             .map_or(self.x.p.blocks[b].offset, |i| i.machine.offset);
         let term = match self.x.st.exits[b] {
+            LaneExit::Jump(t)
+                if self.counters.contains_key(&t)
+                    && self.rpo[t] <= self.rpo[b]
+                    && self.folded.values().any(|&(h, _)| h == t) =>
+            {
+                // The limit is tested where the loop leaves (`fold_limits`): the count only.
+                let _ = self.count_iteration(t, pred::IULT);
+                Term::Br(self.block[t].expect("reachable"))
+            }
             LaneExit::Jump(t) if self.counters.contains_key(&t) && self.rpo[t] <= self.rpo[b] => {
                 if let Some(Some(next)) = self.latch_guard_next.get(&b).copied() {
                     self.counters
@@ -16109,6 +16219,23 @@ impl<'a> Lower<'a> {
                 } else {
                     cond
                 };
+                // A loop closed by a jump leaves here at the limit too (`fold_limits`): its
+                // count so far, against the limit, joins this way out's test.
+                let cond = match self.folded.get(&b).copied() {
+                    Some((h, out)) => {
+                        let (count, _) = self.counters[&h];
+                        let limit = self.limit();
+                        let limit = self.s.m.i32(limit);
+                        if out == taken {
+                            let stop = self.s.m.cmp(self.cur, pred::IUGE, count, limit);
+                            self.s.m.bin(self.cur, Bin::Or, cond, stop)
+                        } else {
+                            let ok = self.s.m.cmp(self.cur, pred::IULT, count, limit);
+                            self.s.m.bin(self.cur, Bin::And, cond, ok)
+                        }
+                    }
+                    None => cond,
+                };
                 // Critical edges get a block of their own, so loops have
                 // dedicated exits and preheaders as DXC emits them.
                 let (t, f) = (self.edge(b, taken), self.edge(b, not_taken));
@@ -16187,12 +16314,7 @@ impl<'a> Lower<'a> {
         // 14-25 frames in, in a minimap or shadow mesh draw; with every
         // loop cut at 64 it ran 90 frames. Raise them again once shaders
         // stop reading data that is not there yet.)
-        let limit = match super::loop_limit() {
-            LOOP_LIMIT if self.s.pixel => 1 << 7,
-            LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
-            LOOP_LIMIT => 1 << 12,
-            named => named,
-        };
+        let limit = self.limit();
         let limit = self.s.m.i32(limit);
         let over = self.s.m.cmp(c, p, checked, limit);
         if self.report_loop {
@@ -16231,6 +16353,105 @@ impl<'a> Lower<'a> {
             .1
             .push((next, self.cur));
         over
+    }
+
+    /// The iteration limit of this program's loops: [`super::loop_limit`] if one is named,
+    /// else by stage.
+    fn limit(&self) -> u32 {
+        match super::loop_limit() {
+            LOOP_LIMIT if self.s.pixel => 1 << 7,
+            LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
+            LOOP_LIMIT => 1 << 12,
+            named => named,
+        }
+    }
+
+    /// Loops closed by a jump (`s_branch` back to the header) are tested against the limit
+    /// at a way out of their own ([`Self::folded`]) instead of at the jump: a block of the loop
+    /// that every pass goes through (it dominates each jump back) and whose branch leaves the
+    /// loop on one side. The jump then only counts. A loop with no such block keeps the
+    /// jump's test. By [`super::loop_fold`]: by default only in a mesh or compute program
+    /// with an `s_barrier`, where a lane that left the program at the jump's limit never
+    /// reached the barrier after the loop, and the group's other lanes waited there for it
+    /// (a GPU hang, `0x887A0006`). Loops whose jumps `LARP_LOOP_EXIT` already routes through
+    /// their own way out (`latch_guard_next`) are left to it. Adapted from MrEikka/jaxe
+    /// v2026.12.18.5 (`fold_limits`; GPL-3.0-or-later).
+    fn fold_limits(&mut self) {
+        let (p, st) = (self.x.p, self.x.st);
+        let barrier = || {
+            !self.s.pixel
+                && p.blocks
+                    .iter()
+                    .any(|blk| blk.insts.iter().any(|i| i.name() == "s_barrier"))
+        };
+        match super::loop_fold() {
+            super::LoopFold::Off => return,
+            super::LoopFold::Barriers if !barrier() => return,
+            _ => {}
+        }
+        let n = p.blocks.len();
+        let order = crate::ir::reverse_postorder(&p.blocks);
+        let mut index = vec![usize::MAX; n];
+        for (i, &b) in order.iter().enumerate() {
+            index[b] = i;
+        }
+        let idom = crate::ir::idoms(&p.blocks, &order, &index);
+        let dominates = |a: usize, mut b: usize| loop {
+            if a == b {
+                return true;
+            }
+            let up = idom[b];
+            if up == usize::MAX || up == b {
+                return false;
+            }
+            b = up;
+        };
+        let mut headers: Vec<usize> = self.counters.keys().copied().collect();
+        headers.sort_unstable();
+        for h in headers {
+            let latches: Vec<usize> = p.blocks[h]
+                .preds
+                .iter()
+                .copied()
+                .filter(|&q| index[q] != usize::MAX && index[h] <= index[q])
+                .collect();
+            if latches.is_empty()
+                || !latches.iter().all(|&q| {
+                    st.exits[q] == LaneExit::Jump(h) && !self.latch_guard_next.contains_key(&q)
+                })
+            {
+                continue;
+            }
+            let mut body = vec![false; n];
+            body[h] = true;
+            let mut stack = latches.clone();
+            while let Some(x) = stack.pop() {
+                if body[x] || index[x] == usize::MAX {
+                    continue;
+                }
+                body[x] = true;
+                stack.extend(p.blocks[x].preds.iter().copied());
+            }
+            let way = (0..n)
+                .filter(|&e| {
+                    body[e]
+                        && !self.folded.contains_key(&e)
+                        && !self.latch_guard_pred.contains_key(&e)
+                })
+                .filter(|&e| latches.iter().all(|&q| dominates(e, q)))
+                .filter_map(|e| match st.exits[e] {
+                    LaneExit::Branch {
+                        taken, not_taken, ..
+                    } if body[taken] != body[not_taken] => {
+                        Some((e, if body[taken] { not_taken } else { taken }))
+                    }
+                    _ => None,
+                })
+                .max_by_key(|&(e, _)| index[e]);
+            if let Some((e, out)) = way {
+                self.folded.insert(e, (h, out));
+            }
+        }
     }
 
     /// The block a lane stopped by [`LOOP_LIMIT`] leaves through.
@@ -17802,6 +18023,15 @@ mod loop_limit_tests {
     }
 
     fn build_jump_latch_loop_program(body_in_latch: bool, pred_has_back_edge: bool) -> NativeProgram {
+        build_loop_program(body_in_latch, pred_has_back_edge, false)
+    }
+
+    /// [`build_jump_latch_loop_program`], with an `s_barrier` after the loop when `barrier`.
+    fn build_loop_program(
+        body_in_latch: bool,
+        pred_has_back_edge: bool,
+        barrier: bool,
+    ) -> NativeProgram {
         // Entry loads image into v5 and moves v5 to v6; header checks v6 == 0,
         // branching out to exit (forward, or back to header if `pred_has_back_edge`)
         // or falling through to latch which jumps back to header.
@@ -17839,6 +18069,9 @@ mod loop_limit_tests {
             let cont_rel = header_idx as isize - (cont_idx as isize + 1);
             words.push(s_branch(cont_rel as i16));
         } else {
+            if barrier {
+                words.push(0xBF8A_0000); // s_barrier
+            }
             words.push(vop1(0x001, 0, 256 + 6));
             words.extend_from_slice(&[
                 0x38 << 26 | 0x1C << 18,
@@ -18031,6 +18264,39 @@ mod loop_limit_tests {
             d_other.rets, 2,
             "expected non-AMD hosts to preserve abort_block() semantics by default"
         );
+    }
+
+    /// `LARP_LOOP_FOLD` unset: a compute program with a group barrier after a jump-closed loop
+    /// tests the limit at the loop's own way out, so no lane leaves the program before the
+    /// barrier (`fold_limits`). Without the barrier the jump keeps its test and the second way
+    /// out to the program's end (non-AMD hosts, where `LARP_LOOP_EXIT` is off by default).
+    #[test]
+    fn barrier_program_folds_the_jump_limit_into_the_loop_exit() {
+        let _guard = ResetHostAmd;
+        if super::super::loop_fold() != super::super::LoopFold::Barriers {
+            return; // LARP_LOOP_FOLD set in the environment
+        }
+        TEST_HOST_AMD.set(Some(false));
+        let plain = lower_test_program(&build_loop_program(true, false, false), false);
+        assert_eq!(plain.rets, 2, "the jump's test and its way out");
+        let d = lower_test_program(&build_loop_program(true, false, true), false);
+        assert_eq!(d.rets, 1, "no way out to the end before the barrier");
+        let (_phi, cmp_id, _pred) = find_counter_phi_and_limit_cmp(&d, None, false);
+        let feeds_branch = d.cond_brs.iter().any(|br| {
+            br.cond == cmp_id
+                || matches!(
+                    d.insts.get(&br.cond),
+                    Some(DecodedInst::Bin(op, a, b))
+                        if (*op == Bin::And as u64 || *op == Bin::Or as u64)
+                            && (*a == cmp_id || *b == cmp_id)
+                )
+        });
+        assert!(feeds_branch, "the count so far joins the loop exit's test");
+
+        // On AMD `LARP_LOOP_EXIT` routes this loop itself; folding leaves it to that.
+        TEST_HOST_AMD.set(Some(true));
+        let amd = lower_test_program(&build_loop_program(true, false, true), false);
+        assert_eq!(amd.rets, 1);
     }
 
     #[test]

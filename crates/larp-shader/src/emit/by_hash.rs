@@ -65,9 +65,55 @@ pub(super) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
 }
 
 fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
+    code_rules_with(len, fnv, sun_tile_pack)
+}
+
+fn code_rules_with(len: usize, fnv: u64, sun_pack: impl Fn() -> bool) -> impl Iterator<Item = &'static Code> {
+    let matches = move |r: &&Code| r.len == len && r.fnv == fnv;
+    let sun = SUN_TILE_PACK.iter().filter(move |r| matches(r) && sun_pack());
     CODE.iter()
+        .filter(matches)
+        .chain(sun)
         .filter(|r| r.every_host || super::host_uses_wave32())
-        .filter(move |r| r.len == len && r.fnv == fnv)
+}
+
+// Adapted from @frizzynero (nerofrizzy/Whiskey v0.1.1, GPL-3.0) through upstream
+// vodka: the sun's shadow tiles in 2f03a2df10503cef, whose packing loses the
+// low nibble of the OR reduction and leaves black squares in sunlight. s20
+// holds the reduction read at 0xbe8: its low nibble is kept before the load at
+// 0x1334 replaces s20. Nothing else uses s9 before the pack. s8 comes from
+// s21 & 15 or 2 through readfirstlane, so shifting and adding cannot carry
+// between fields; neither SCC result is read before the next shift at 0x1390.
+// s46 feeds v23..v26 for the image_store at 0x13e4. On unless
+// `LARP_SUN_TILE_PACK=0`.
+const SUN_TILE_PACK: &[Code] = &[
+    Code {
+        len: 7424,
+        fnv: 0x7c6d_ae8c_1b0c_607b,
+        from: 0x1330,
+        to: 0x1334,
+        words: &[0x8709_8F14], // s_and_b32 s9, s20, 15
+        every_host: true,
+    },
+    Code {
+        len: 7424,
+        fnv: 0x7c6d_ae8c_1b0c_607b,
+        from: 0x1354,
+        to: 0x1358,
+        words: &[0x98AE_0809], // s_lshl4_add_u32 s46, s9, s8
+        every_host: true,
+    },
+];
+
+/// Only the matching program's translation depends on this switch (its rules are fed into
+/// its key, [`feed_code`]).
+fn sun_tile_pack() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| sun_tile_requested(std::env::var("LARP_SUN_TILE_PACK").ok().as_deref()))
+}
+
+fn sun_tile_requested(value: Option<&str>) -> bool {
+    value != Some("0")
 }
 
 /// `code` (a program's GFX10 code as stored) with what [`CODE`] replaces in that program on
@@ -351,6 +397,29 @@ const EXCHANGED_ADDS: &[u64] = include!("by_hash/exchanged_adds.rs");
 /// start but not its end. What the program reads past its view: with the entries.
 const BOUNDED_SCALAR_READS: &[u64] = include!("by_hash/bounded_scalar_reads.rs");
 
+/// Programs whose samples of the console's 2D array dimension read a cube array: the code works
+/// out a face (`v_cubeid`) and adds 8 times the slice, and the title binds a cube array view
+/// (`lower`, `array_kind`). As a 2D array such a read gets nothing: the host gives a program
+/// an empty view where the bound one has another shape, and far streetlamps lose their light
+/// (from upstream vodka; PandaChanMan#1221). What each reads: with the entries. On unless
+/// `LARP_CUBE_ARRAYS=0`.
+const CUBE_ARRAYS: &[(u64, usize)] = include!("by_hash/cube_arrays.rs");
+
+/// Programs whose rounding point samples are nudged into their texel (`lower`,
+/// `point_rounds`). What each reads: with the entries. On unless
+/// `LARP_ROUNDED_POINT_SAMPLES=0`.
+const ROUNDED_POINT_SAMPLES: &[u64] = include!("by_hash/rounded_point_samples.rs");
+
+fn rounded_point_samples_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_ROUNDED_POINT_SAMPLES").ok().as_deref().map(str::trim) != Some("0"))
+}
+
+fn cube_arrays_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_CUBE_ARRAYS").ok().as_deref().map(str::trim) != Some("0"))
+}
+
 /// The lowering details switched on for one program. The default switches nothing on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Lowering {
@@ -372,6 +441,10 @@ pub(super) struct Lowering {
     pub exchanged_adds: bool,
     /// [`BOUNDED_SCALAR_READS`].
     pub bounded_scalar_reads: bool,
+    /// [`CUBE_ARRAYS`]: the byte offset of the program's cube array sample.
+    pub cube_array_sample: Option<usize>,
+    /// [`ROUNDED_POINT_SAMPLES`].
+    pub rounded_points: bool,
     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
     pub uint_buffer: Option<(u8, u32)>,
 }
@@ -392,6 +465,8 @@ fn lowering_of(h: u64) -> Lowering {
         ordered_views: ORDERED_VIEWS.contains(&h),
         exchanged_adds: EXCHANGED_ADDS.contains(&h),
         bounded_scalar_reads: BOUNDED_SCALAR_READS.contains(&h),
+        cube_array_sample: CUBE_ARRAYS.iter().find(|e| e.0 == h && cube_arrays_on()).map(|e| e.1),
+        rounded_points: ROUNDED_POINT_SAMPLES.contains(&h) && rounded_point_samples_on(),
         // The shadow and raster classifiers access packed tile flags through R32_UINT.
         // On for AMD hosts, off for others (LARP_CLASSIFIER_UINT=1 / =0 decides): with it
         // on the tiled shadows broke on the RTX 5060 (the scene lost most of its shadows),
@@ -427,6 +502,8 @@ thread_local! {
             ordered_views: false,
             exchanged_adds: false,
             bounded_scalar_reads: false,
+            cube_array_sample: None,
+            rounded_points: false,
             uint_buffer: None,
         }) };
 }
@@ -561,7 +638,7 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     if l != Lowering::default() {
         let Lowering {
             alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds,
-            bounded_scalar_reads, uint_buffer,
+            bounded_scalar_reads, cube_array_sample, rounded_points, uint_buffer,
         } = l;
         f.u64(4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -585,6 +662,13 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         // as it was.
         if bounded_scalar_reads {
             f.u64(9);
+        }
+        if let Some(offset) = cube_array_sample {
+            f.u64(13);
+            f.usize(offset);
+        }
+        if rounded_points {
+            f.u64(15);
         }
         any = true;
     }
@@ -719,7 +803,7 @@ mod loops_open_tests {
 
     #[test]
     fn tables_name_each_program_once() {
-        let tables: [(&str, Vec<u64>); 14] = [
+        let tables: [(&str, Vec<u64>); 16] = [
             ("TABLE", TABLE.iter().map(|e| e.0).collect()),
             ("WHOLE", WHOLE.iter().map(|e| e.0).collect()),
             ("OWN_BARRIERS", OWN_BARRIERS.iter().map(|e| e.0).collect()),
@@ -732,6 +816,8 @@ mod loops_open_tests {
             ("ORDERED_VIEWS", ORDERED_VIEWS.to_vec()),
             ("EXCHANGED_ADDS", EXCHANGED_ADDS.to_vec()),
             ("BOUNDED_SCALAR_READS", BOUNDED_SCALAR_READS.to_vec()),
+            ("CUBE_ARRAYS", CUBE_ARRAYS.iter().map(|e| e.0).collect()),
+            ("ROUNDED_POINT_SAMPLES", ROUNDED_POINT_SAMPLES.to_vec()),
             ("STRIPPED_GONE", STRIPPED_GONE.to_vec()),
             ("LOOPS_OPEN", LOOPS_OPEN.to_vec()),
         ];
@@ -781,5 +867,113 @@ mod tiled_shadow_tests {
             assert_eq!(super::rule_of(h), None, "{h:016x}");
             assert!(stripped_gone_of(h), "missing guarded form: {h:016x}");
         }
+    }
+}
+
+/// The water temporal resolve's and the fog ray coordinates' rules (ported from
+/// larp-more-better v0.6.3): they keep to their stretches, and every branch they write lands
+/// where its comment says.
+#[cfg(test)]
+mod water_fog_tests {
+    use super::{CODE, Code, S_NOP};
+
+    const WATER: (usize, u64) = (78528, 0x50dd_1599_dd20_8467);
+    const FOG: (usize, u64) = (2240, 0x344d_95a2_00f6_26b7);
+
+    fn rules(key: (usize, u64)) -> Vec<&'static Code> {
+        CODE.iter().filter(|r| (r.len, r.fnv) == key).collect()
+    }
+
+    /// The program's code, all `s_nop` with `s_endpgm` at `end`, after the rules for `key`.
+    fn patched(key: (usize, u64), end: usize) -> Vec<u8> {
+        let mut code: Vec<u8> = std::iter::repeat_n(S_NOP.to_le_bytes(), key.0 / 4).flatten().collect();
+        code[end..end + 4].copy_from_slice(&0xBF81_0000u32.to_le_bytes());
+        for rule in rules(key) {
+            let words = rule.words.iter().copied().chain(std::iter::repeat(S_NOP));
+            for (at, word) in (rule.from..rule.to).step_by(4).zip(words) {
+                code[at..at + 4].copy_from_slice(&word.to_le_bytes());
+            }
+        }
+        code
+    }
+
+    /// Where an `s_cbranch_*`/`s_branch` (SOPP) word at `at` lands.
+    fn target(code: &[u8], at: usize) -> usize {
+        let word = u32::from_le_bytes(code[at..at + 4].try_into().unwrap());
+        assert_eq!(word >> 23, 0x17f, "SOPP at {at:#x}");
+        (at as i64 + 4 + 4 * i64::from(word as u16 as i16)) as usize
+    }
+
+    #[test]
+    fn the_rules_keep_to_their_stretches() {
+        for (key, count) in [(WATER, 5), (FOG, 4)] {
+            let rules = rules(key);
+            assert_eq!(rules.len(), count, "{:016x}", key.1);
+            let mut taken = vec![false; key.0];
+            for r in rules {
+                assert!(r.every_host);
+                assert_eq!((r.from % 4, r.to % 4), (0, 0));
+                assert!(4 * r.words.len() <= r.to - r.from && r.to <= key.0);
+                assert!(!taken[r.from..r.to].contains(&true), "{:#x}", r.from);
+                taken[r.from..r.to].fill(true);
+            }
+        }
+    }
+
+    #[test]
+    fn the_branches_land_where_they_say() {
+        let water = patched(WATER, 0x131d4);
+        assert_eq!(target(&water, 0x11e98), 0x11f48); // s_cbranch_vccnz: the reconstruction
+        assert_eq!(target(&water, 0x13048), 0x131d4); // s_cbranch_scc1: s_endpgm
+        let fog = patched(FOG, 0x7b4);
+        assert_eq!(target(&fog, 0x708), 0x7b4); // s_cbranch_execz: the exit
+        assert_eq!(target(&fog, 0x758), 0x7b4); // the bounds check's exit
+    }
+
+    #[test]
+    fn the_patched_code_decodes() {
+        for (key, end) in [(WATER, 0x131d4), (FOG, 0x7b4)] {
+            let code = patched(key, end);
+            crate::gfx10::decode(&code).unwrap_or_else(|e| panic!("{:016x}: {e:?}", key.1));
+        }
+    }
+}
+
+#[cfg(test)]
+mod cube_array_tests {
+    use super::{CUBE_ARRAYS, cube_arrays_on, lowering_of};
+
+    #[test]
+    fn far_lamp_programs_sample_a_cube_array_at_their_offset() {
+        assert_eq!(CUBE_ARRAYS.len(), 6);
+        for &(h, offset) in CUBE_ARRAYS {
+            assert_eq!(lowering_of(h).cube_array_sample, cube_arrays_on().then_some(offset));
+        }
+        assert_eq!(lowering_of(0).cube_array_sample, None);
+    }
+}
+
+#[cfg(test)]
+mod sun_tile_tests {
+    use super::{code_rules_with, sun_tile_requested};
+
+    const LEN: usize = 7424;
+    const FNV: u64 = 0x7c6d_ae8c_1b0c_607b;
+
+    #[test]
+    fn only_an_explicit_zero_turns_the_sun_tile_pack_off() {
+        assert!(!sun_tile_requested(Some("0")));
+        for value in [None, Some(""), Some("1"), Some("on")] {
+            assert!(sun_tile_requested(value));
+        }
+    }
+
+    #[test]
+    fn the_sun_tile_pack_holds_for_its_program_alone_on_every_host() {
+        let edits: Vec<_> = code_rules_with(LEN, FNV, || true).map(|r| (r.from, r.words[0])).collect();
+        assert_eq!(edits, [(0x1330, 0x8709_8F14), (0x1354, 0x98AE_0809)]);
+        assert_eq!(code_rules_with(LEN, FNV, || false).count(), 0);
+        assert_eq!(code_rules_with(LEN + 4, FNV, || true).count(), 0);
+        assert_eq!(code_rules_with(LEN, FNV ^ 1, || true).count(), 0);
     }
 }
