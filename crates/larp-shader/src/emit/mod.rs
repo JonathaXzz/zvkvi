@@ -133,7 +133,7 @@ pub use sampler::StaticSampler;
 pub use lower::{host_float_bits, host_max_wave, host_uses_wave32, set_host_max_wave, host_nvidia, set_host_nvidia};
 pub use lower::{
     bvh_fences_enabled, coherent_views_enabled, heap_first_lane_enabled, host_is_amd,
-    loop_exit_enabled, set_host_amd, uniform_first_lane_enabled,
+    loop_exit_enabled, loop_tails_enabled, set_host_amd, uniform_first_lane_enabled,
 };
 pub use lower::{
     host_is_rdna2, host_is_rdna4, host_is_wine, set_host_rdna2, set_host_rdna4, set_host_wine,
@@ -1627,13 +1627,7 @@ fn emit_program(
             .samplers
             .iter()
             .enumerate()
-            .map(|(n, &w)| {
-                let mut s = StaticSampler::from_words(w);
-                if l.cmp_samplers >> n & 1 != 0 {
-                    s.filter |= 0x80;
-                }
-                s
-            })
+            .map(|(n, &w)| StaticSampler::from_words_for(w, l.cmp_samplers >> n & 1 != 0))
             .collect(),
         samplers: l.samplers,
         root_cbvs: l.root_cbvs,
