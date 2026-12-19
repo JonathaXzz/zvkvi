@@ -158,7 +158,7 @@ export const settingCopy: Record<string, SettingCopy> = {
   },
   neuralModel: {
     label: 'Neural rendering files',
-    description: 'The NR package (nr\\vodka_nr.dll, from VODKA-RDNA\'s release) and the model, made from your own nvngx_dlssnr.dll 310.9.16 or 310.8.0. Nothing of NVIDIA\'s is downloaded.',
+    description: 'The NR package (vodka_nr.dll in the nr folder, from VODKA-RDNA\'s release) and the model, made from your own nvngx_dlssnr.dll 310.9.16 or 310.8.0. Nothing of NVIDIA\'s is downloaded.',
   },
   neuralReset: {
     label: 'Reset look',
@@ -204,6 +204,9 @@ export const settingCopy: Record<string, SettingCopy> = {
   },
   panel_scale: { label: 'Performance overlay size' },
   perf_alerts: { label: 'Performance alerts' },
+  panel_position: { label: 'Performance overlay position', description: 'Which corner of the screen shows F9.' },
+  menu_scale: { label: 'Settings menu size', description: 'Resizes the F10 menu and its text. The menu stays centered.' },
+  overlay_opacity: { label: 'Overlay opacity', description: 'Lower values show more of the game behind F9, F10 and notices. Text stays solid.' },
   hidePipelineBanner: {
     label: 'Shader progress bar',
     description: 'Shows progress while the game compiles shaders in the background.',

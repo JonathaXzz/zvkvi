@@ -2,7 +2,7 @@
 //! (pagefile, NVIDIA shader heap profile, GPU choice, hardware scheduling,
 //! driver, game files, remappers and overlays, RAM and disk), each with its
 //! fix where one can be applied from here, and the import of saves from a
-//! LarpCity install.
+//! install of another build.
 //!
 //! The graphics preset by VRAM is decided here ([`recommended_preset`]) but
 //! applied by the frontend, which owns the launcher config and settings.ini.

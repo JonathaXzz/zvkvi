@@ -48,7 +48,9 @@ pub(super) fn pipeline_unavailable(text: &str) -> Option<String> {
         "missing-list" => "no recorded pipeline list is available".into(),
         "missing-settings" => "game settings are not available".into(),
         "missing-containers" => "some recorded pipelines refer to missing shader containers".into(),
-        "process-specific-samplers" => "some pipeline samplers cannot be reused between launches".into(),
+        "process-specific-samplers" => {
+            "some pipeline samplers cannot be reused between launches".into()
+        }
         "no-eligible-pipelines" => "no recorded pipelines were eligible for preparation".into(),
         _ => format!("recorded pipeline preparation is unavailable ({reason})"),
     })
@@ -56,7 +58,11 @@ pub(super) fn pipeline_unavailable(text: &str) -> Option<String> {
 
 /// `PIPELINE_COMPLETE n/n` with every one of `n > 0` pipelines done.
 pub(super) fn pipeline_complete(text: &str) -> bool {
-    let Some((done, total)) = text.trim().strip_prefix("PIPELINE_COMPLETE ").and_then(|c| c.split_once('/')) else {
+    let Some((done, total)) = text
+        .trim()
+        .strip_prefix("PIPELINE_COMPLETE ")
+        .and_then(|c| c.split_once('/'))
+    else {
         return false;
     };
     matches!((done.parse::<u64>(), total.parse::<u64>()), (Ok(done), Ok(total)) if total > 0 && done == total)

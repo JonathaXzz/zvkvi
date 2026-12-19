@@ -245,10 +245,18 @@ fn this_cores_pipeline_records_are_read() {
     assert!(!pipeline_complete("PIPELINE_COMPLETE 1/2"));
     assert!(!pipeline_complete("PIPELINE_COMPLETE 0/0"));
     let mut preparation = Preparation::default();
-    let stdout = |text: &str| Line { source: "stdout", text: text.into() };
-    preparation.observe(&stdout("prepared     5/5 shaders (2 cached, 3 newly translated, 0 skipped)"));
+    let stdout = |text: &str| Line {
+        source: "stdout",
+        text: text.into(),
+    };
+    preparation.observe(&stdout(
+        "prepared     5/5 shaders (2 cached, 3 newly translated, 0 skipped)",
+    ));
     preparation.observe(&stdout("PIPELINE_UNAVAILABLE missing-settings"));
     assert!(!preparation.incomplete());
-    assert_eq!(preparation.pipeline_unavailable.as_deref(), Some("game settings are not available"));
+    assert_eq!(
+        preparation.pipeline_unavailable.as_deref(),
+        Some("game settings are not available")
+    );
     assert!(!preparation.pipeline_complete);
 }

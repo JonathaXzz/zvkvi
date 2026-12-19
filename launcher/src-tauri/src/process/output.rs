@@ -3,8 +3,7 @@ use std::{borrow::Cow, sync::LazyLock};
 
 const TRUNCATED: &str = " [truncated]";
 
-// Adapted from joshdude/PengVIn (GPL-3.0-or-later), 988fe7da and 92932246.
-// https://git.gtahub.st/joshdude/PengVIn
+// Adapted from GPL-3.0-or-later code (988fe7da and 92932246).
 // Strip complete CSI controls (including SGR) only at the log boundary. Keep
 // raw evidence for startup and preparation, and never consume the next line.
 fn plain_logs(lines: &[Line]) -> Cow<'_, [Line]> {

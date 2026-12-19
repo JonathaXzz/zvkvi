@@ -310,7 +310,7 @@ export async function confirmNeuralRendering(): Promise<boolean> {
   const problems: string[] = []
   if (!['rdna3', 'rdna4'].includes(state.hardware?.arch ?? '')) problems.push(t('Needs an AMD Radeon RX 7000 or RX 9000 card.'))
   if (!['default', 'fsr', 'xess'].includes(settingValue('upscaler'))) problems.push(t('Only with Upscaler set to FSR, XeSS or Auto.'))
-  if (!nr?.library) problems.push(t('The neural rendering library (nr\\vodka_nr.dll) is not installed.'))
+  if (!nr?.library) problems.push(t('The neural rendering library (vodka_nr.dll in the nr folder) is not installed.'))
   else if (nr.outdated) problems.push(t('The neural rendering library is made for another core: update the NR package.'))
   if (nr && !nr.model) problems.push(t('No model yet: extract it from your own nvngx_dlssnr.dll ({0}).', nr.supportedDlls.join(t(' or '))))
   if (!problems.length) return true

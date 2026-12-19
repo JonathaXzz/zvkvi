@@ -348,7 +348,10 @@ pub(crate) fn nr_package() -> Result<(String, String, String)> {
         .with_context(|| format!("No VODKA-RDNA release has {NR_ASSET_NAME} yet"))?;
     let url = info.nr_url.clone().unwrap_or_default();
     let sums = info.checksums_url.clone().unwrap_or_default();
-    ensure!(allowed_update_url(&url) && allowed_update_url(&sums), "Refusing a download from an unknown host");
+    ensure!(
+        allowed_update_url(&url) && allowed_update_url(&sums),
+        "Refusing a download from an unknown host"
+    );
     Ok((format!("v{}", info.latest_version), url, sums))
 }
 

@@ -89,11 +89,11 @@ fn confirmed_import_replaces_matching_slots_and_restore_can_be_undone() {
     );
     let confirmed: ImportPreview =
         serde_json::from_value(serde_json::to_value(plan).unwrap()).unwrap();
-    let imported = import(&source, &data, Some(&confirmed), Some("LarpCity")).unwrap();
+    let imported = import(&source, &data, Some(&confirmed), Some("larp")).unwrap();
     assert_eq!(imported.slots, 2);
     let id = imported.backup_id.unwrap();
     let previous = backup::lookup(&title, &id).unwrap();
-    assert_eq!(previous.reason, "Before import from LarpCity");
+    assert_eq!(previous.reason, "Before import from larp");
     assert_eq!(previous.slots, 3);
     assert_eq!(snapshot(&previous.path), original);
     assert_eq!(current_saves(&data).unwrap().slots, 4);

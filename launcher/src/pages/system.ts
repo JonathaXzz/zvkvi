@@ -419,7 +419,7 @@ async function applySetupFix(id: string): Promise<boolean> {
       }
       state.setupResults[id] = t('Recommended settings applied.')
     } else if (id === 'gpu') {
-      await invoke<void>('open_link', { name: 'larpcity-releases' })
+      await invoke<void>('open_link', { name: 'vodka-releases' })
     } else if (id === 'driver') {
       await invoke<void>('open_link', { name: state.hardware?.vendorId === 0x1002 ? 'amd-driver' : 'nvidia-driver' })
     } else {

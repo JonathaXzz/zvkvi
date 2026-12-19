@@ -179,7 +179,7 @@ export function renderNeuralModel(): string {
   const library = nr?.outdated || pkg?.mismatched.length
     ? t('Library made for another core (ABI {0}, needs {1}): update the NR package.', nr?.abi ?? '?', nr?.expectedAbi ?? 3)
     : nr?.library || pkg?.status === 'Verified'
-      ? t('Library installed (nr\\vodka_nr.dll).')
+      ? t('Library installed (vodka_nr.dll in the nr folder).')
       : t('Library not installed.')
   const installLabel = nr?.library ? t('Update NR package') : t('Install NR package')
   const libraryOk = !!nr?.library && !nr.outdated

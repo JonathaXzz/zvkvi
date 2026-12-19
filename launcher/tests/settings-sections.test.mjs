@@ -71,6 +71,8 @@ test('each editable launcher, title, path and binding setting has exactly one se
     'rememberWindowState', 'desktopShortcut',
     // vodka-rdna: the hardware-gated tier cards and the custom environment variables.
     'graphicsPreset', 'customEnv', 'neuralModel', 'neuralReset',
+    // The overlays' looks, from larp-hle's settings/panels.rs (settings.rs of the launcher).
+    'panel_position', 'menu_scale', 'overlay_opacity',
     // Upstream rows this core does not define yet: they hide until it does.
     ...['panel_scale', 'perf_alerts'].filter(key => !definitions.some(def => def.key === key)),
   ]
@@ -125,10 +127,10 @@ test('both curve controls select Linear for missing and explicit linear values',
 
 test('percentage sliders round-trip all runtime choices, including irregular steps and 100% defaults', () => {
   assert.deepEqual([...percentageKeys].sort(), [
-    'crowd_density', 'draw_scale', 'left_stick_sensitivity', 'panel_scale', 'right_stick_sensitivity', 'traffic_density',
+    'crowd_density', 'draw_scale', 'left_stick_sensitivity', 'menu_scale', 'overlay_opacity', 'panel_scale', 'right_stick_sensitivity', 'traffic_density',
   ])
   for (const key of percentageKeys) {
-    // panel_scale is upstream's; this core does not define it yet.
+    // menu_scale and overlay_opacity live in larp-hle's settings/panels.rs.
     if (!title.includes('key: "' + key + '"')) continue
     const name = title.split('key: "' + key + '"')[1].match(/choices: (\w+)/)[1]
     const choices = [...title.split('const ' + name + ':')[1].split('];')[0].matchAll(/c\("(\d+%)"/g)].map(m => m[1])
@@ -243,29 +245,28 @@ test('#1564 Space and Shift stay available for on-foot prompts, with clashes on 
   assert.equal(bindingConflicts({ A: ['LShift'], Sprint: ['0xA1'] }, singles).size, 0)
 })
 
-test('#278 Horn, driving, aircraft, crouch and dive respect seat-specific overrides and single-key slots', () => {
-  const keys = { Horn: ['LCtrl'], LS: ['Ctrl'], Dive: ['Ctrl'], AircraftPitchBack: ['Ctrl'], Handbrake: ['Space'] }
+test('#278 driving, crouch and dive respect seat-specific overrides and single-key slots', () => {
+  // This core has no Horn or aircraft pitch and gear keys.
+  const keys = { LS: ['Ctrl'], Dive: ['Ctrl'], Handbrake: ['Space'] }
   assert.equal(bindingConflicts(keys, singles).size, 0)
-  const conflicts = bindingConflicts({ ...keys, Horn: ['Space', 'H'], Headlights: ['H'], AircraftGear: ['0xA2'] }, singles)
-  assert.deepEqual(conflicts.get('Horn'), [{ index: 0, others: ['Handbrake'] }])
-  assert.ok(!conflicts.has('Headlights'))
-  assert.deepEqual(conflicts.get('AircraftGear'), [{ index: 0, others: ['AircraftPitchBack'] }])
-  assert.deepEqual(bindingConflicts({ Horn: ['0x48'], Headlights: ['H'] }, singles).get('Horn'), [{ index: 0, others: ['Headlights'] }])
+  const conflicts = bindingConflicts({ ...keys, Headlights: ['Space', 'H'], VehicleAim: ['H'] }, singles)
+  assert.deepEqual(conflicts.get('Headlights'), [{ index: 0, others: ['Handbrake'] }])
+  assert.deepEqual(bindingConflicts({ Headlights: ['0x48'], VehicleAim: ['H'] }, singles).get('Headlights'), [{ index: 0, others: ['VehicleAim'] }])
 })
 
 test('Clear removes one colliding slot and saves once, preserving unrelated keys and actions', () => {
   const handlers = statements.filter(n => ts.isFunctionDeclaration(n) && ['handleBindingClick', 'commitCapturedKey'].includes(n.name?.text))
   const saves = []
   const state = {
-    boot: { singleKeyActions: singles }, bindingsState: { keys: { B: ['R', 'Space', 'Backspace'], X: ['Space'], Horn: ['H'] } },
+    boot: { singleKeyActions: singles }, bindingsState: { keys: { B: ['R', 'Space', 'Backspace'], X: ['Space'], Headlights: ['H'] } },
     drawSettingsTabContent() {}, el() {}, t: String, persistBindings(label) { saves.push(label) },
   }
   runInNewContext(launcherScript(handlers.map(h => h.getText()).join('\n')), state)
   assert.equal(state.handleBindingClick({ dataset: { kbRemove: 'B', kbIndex: '1' } }), true)
-  assert.deepEqual(structuredClone(state.bindingsState.keys), { B: ['R', 'Backspace'], X: ['Space'], Horn: ['H'] })
-  state.capturingBind = { action: 'Horn', index: null }
+  assert.deepEqual(structuredClone(state.bindingsState.keys), { B: ['R', 'Backspace'], X: ['Space'], Headlights: ['H'] })
+  state.capturingBind = { action: 'Headlights', index: null }
   state.commitCapturedKey('N')
-  assert.deepEqual(state.bindingsState.keys.Horn, ['H'])
+  assert.deepEqual(state.bindingsState.keys.Headlights, ['H'])
   assert.deepEqual(saves, ['Keybind removed'])
 })
 

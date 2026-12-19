@@ -862,8 +862,8 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ),
     ("report-issue", diagnostics::ISSUE_URL),
     (
-        "larpcity-releases",
-        "https://github.com/larpcity/larp/releases",
+        "vodka-releases",
+        "https://github.com/skuza-oss/vodka/releases",
     ),
     (
         "nvidia-driver",
@@ -1026,10 +1026,15 @@ fn nr_status(state: State<'_, Launcher>, config: Config) -> nr::NrStatus {
 
 /// Makes the neural rendering model from the player's own nvngx_dlssnr.dll.
 #[tauri::command]
-async fn extract_nr_model(state: State<'_, Launcher>, config: Config, dll: PathBuf) -> Reply<String> {
+async fn extract_nr_model(
+    state: State<'_, Launcher>,
+    config: Config,
+    dll: PathBuf,
+) -> Reply<String> {
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
-        let (_operation, _settings) = begin_operation(&state, "Another launcher operation is in progress")?;
+        let (_operation, _settings) =
+            begin_operation(&state, "Another launcher operation is in progress")?;
         if state.runner.busy() {
             return Err("Stop the game before extracting the model.".into());
         }

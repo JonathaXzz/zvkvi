@@ -97,7 +97,8 @@ fn abi_of(bytes: &[u8]) -> Option<u32> {
         .rva?;
     let at = image.rva_to_file_offset(rva)? as usize;
     let code = bytes.get(at..at + 6)?;
-    (code[0] == 0xB8 && code[5] == 0xC3).then(|| u32::from_le_bytes([code[1], code[2], code[3], code[4]]))
+    (code[0] == 0xB8 && code[5] == 0xC3)
+        .then(|| u32::from_le_bytes([code[1], code[2], code[3], code[4]]))
 }
 
 /// Runs `dlssnr_extract_model.exe <dll> <folder>\dlssnr-amd` (no shell) on
@@ -109,7 +110,8 @@ pub fn extract_model(root: &Path, config: &Config, dll: &Path) -> Result<String>
         "Choose your nvngx_dlssnr.dll"
     );
     ensure!(
-        dll.file_name().is_some_and(|name| name.eq_ignore_ascii_case("nvngx_dlssnr.dll")),
+        dll.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("nvngx_dlssnr.dll")),
         "Choose a file named nvngx_dlssnr.dll"
     );
     let extractor = folder.join(EXTRACTOR);
@@ -138,9 +140,16 @@ pub fn extract_model(root: &Path, config: &Config, dll: &Path) -> Result<String>
     ensure!(
         output.status.success(),
         "The model could not be extracted (exit code {}). Use nvngx_dlssnr.dll {}.{}",
-        output.status.code().map_or_else(|| "none".into(), |code| code.to_string()),
+        output
+            .status
+            .code()
+            .map_or_else(|| "none".into(), |code| code.to_string()),
         SUPPORTED_DLLS.join(" or "),
-        if text.is_empty() { String::new() } else { format!("\n{text}") }
+        if text.is_empty() {
+            String::new()
+        } else {
+            format!("\n{text}")
+        }
     );
     ensure!(
         has_model(&folder),
@@ -160,9 +169,15 @@ mod tests {
         let mut config = Config::default();
         let root = Path::new("C:/vodka");
         assert_eq!(folder(root, &config), (root.join("nr"), false));
-        config.launch.custom_env.insert("larp_nr_path".into(), " D:/nr ".into());
+        config
+            .launch
+            .custom_env
+            .insert("larp_nr_path".into(), " D:/nr ".into());
         assert_eq!(folder(root, &config), (PathBuf::from("D:/nr"), true));
-        config.launch.custom_env.insert("larp_nr_path".into(), " ".into());
+        config
+            .launch
+            .custom_env
+            .insert("larp_nr_path".into(), " ".into());
         assert_eq!(folder(root, &config).1, false);
     }
 
@@ -190,7 +205,9 @@ mod tests {
         assert!(extract_model(temp.path(), &config, &other).is_err());
         let dll = temp.path().join("nvngx_dlssnr.dll");
         fs::write(&dll, b"").unwrap();
-        let error = extract_model(temp.path(), &config, &dll).unwrap_err().to_string();
+        let error = extract_model(temp.path(), &config, &dll)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains(EXTRACTOR), "{error}");
     }
 }

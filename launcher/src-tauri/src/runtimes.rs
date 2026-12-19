@@ -126,7 +126,7 @@ const PACKAGES: &[Package] = &[
     Package {
         id: "nr",
         title: "VODKA-RDNA neural rendering",
-        detail: "AMD neural rendering library (nr\\vodka_nr.dll) from VODKA-RDNA's release, with the model extractor. The model comes from your own nvngx_dlssnr.dll.",
+        detail: "AMD neural rendering library (vodka_nr.dll in the nr folder) from VODKA-RDNA's release, with the model extractor. The model comes from your own nvngx_dlssnr.dll.",
         folder: "nr",
         source: Source::RdnaNr,
         members: &[],
@@ -571,9 +571,16 @@ pub fn list(root: Option<&Path>) -> Vec<Status> {
                     folder: package.folder,
                     status: State::Missing,
                     missing: if matches!(package.source, Source::RdnaNr) {
-                        vec![crate::nr::LIBRARY.to_owned(), crate::nr::EXTRACTOR.to_owned()]
+                        vec![
+                            crate::nr::LIBRARY.to_owned(),
+                            crate::nr::EXTRACTOR.to_owned(),
+                        ]
                     } else {
-                        package.members.iter().map(|file| file.name.to_owned()).collect()
+                        package
+                            .members
+                            .iter()
+                            .map(|file| file.name.to_owned())
+                            .collect()
                     },
                     mismatched: Vec::new(),
                 }
@@ -1378,7 +1385,11 @@ fn download_stream(
 /// when it is given, written into `nr` beside the core.
 fn extract_nr(mut archive: impl Read + Seek, root: &Path, sha256: Option<&str>) -> Result<usize> {
     if let Some(expected) = sha256 {
-        verify(&hash(&mut archive, MAX_DOWNLOAD)?, expected, crate::updater::NR_ASSET_NAME)?;
+        verify(
+            &hash(&mut archive, MAX_DOWNLOAD)?,
+            expected,
+            crate::updater::NR_ASSET_NAME,
+        )?;
         archive.seek(SeekFrom::Start(0))?;
     }
     let mut zip = ZipArchive::new(archive).context("Opening the neural rendering archive")?;
@@ -1409,21 +1420,30 @@ fn extract_nr(mut archive: impl Read + Seek, root: &Path, sha256: Option<&str>) 
         fs::create_dir_all(&parent)?;
         let mut output = NamedTempFile::new_in(&parent)?;
         let bytes = std::io::copy(&mut entry.by_ref().take(MAX_MEMBER + 1), &mut output)?;
-        ensure!(bytes <= MAX_MEMBER, "{normalized} exceeds the file size limit");
+        ensure!(
+            bytes <= MAX_MEMBER,
+            "{normalized} exceeds the file size limit"
+        );
         output.as_file().sync_all()?;
         staged.push((output, destination));
     }
     ensure!(
-        staged.iter().any(|(_, path): &(NamedTempFile, PathBuf)| path
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case(crate::nr::LIBRARY))),
+        staged
+            .iter()
+            .any(|(_, path): &(NamedTempFile, PathBuf)| path
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(crate::nr::LIBRARY))),
         "The archive has no nr/{}",
         crate::nr::LIBRARY
     );
     let count = staged.len();
     for (file, destination) in staged {
-        file.persist(&destination)
-            .with_context(|| format!("Installing {} (close the game first)", destination.display()))?;
+        file.persist(&destination).with_context(|| {
+            format!(
+                "Installing {} (close the game first)",
+                destination.display()
+            )
+        })?;
     }
     Ok(count)
 }
@@ -1438,7 +1458,10 @@ pub fn install_nr(root: &Path, mut on_progress: impl FnMut(&str, u64, Option<u64
         .https_only(true)
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(900))
-        .user_agent(format!("VODKA-Launcher/{}", crate::updater::CURRENT_VERSION))
+        .user_agent(format!(
+            "VODKA-Launcher/{}",
+            crate::updater::CURRENT_VERSION
+        ))
         .build()?;
     let sums = client
         .get(&sums_url)
@@ -1447,7 +1470,10 @@ pub fn install_nr(root: &Path, mut on_progress: impl FnMut(&str, u64, Option<u64
         .and_then(|response| response.text())
         .context("Fetching SHA256SUMS.txt")?;
     let expected = parse_checksum(&sums, crate::updater::NR_ASSET_NAME).with_context(|| {
-        format!("SHA256SUMS.txt of {tag} does not list {}", crate::updater::NR_ASSET_NAME)
+        format!(
+            "SHA256SUMS.txt of {tag} does not list {}",
+            crate::updater::NR_ASSET_NAME
+        )
     })?;
     let label = format!("Downloading {} ({tag})", crate::updater::NR_ASSET_NAME);
     let archive = download_stream(&client, root, &url, &label, &mut on_progress)?;
@@ -1970,7 +1996,10 @@ mod tests {
         ]);
         let sha = hash(Cursor::new(&good), MAX_DOWNLOAD).unwrap();
         assert!(extract_nr(Cursor::new(&good), root.path(), Some(&"0".repeat(64))).is_err());
-        assert_eq!(extract_nr(Cursor::new(&good), root.path(), Some(&sha)).unwrap(), 3);
+        assert_eq!(
+            extract_nr(Cursor::new(&good), root.path(), Some(&sha)).unwrap(),
+            3
+        );
         assert!(root.path().join("nr/vodka_nr.dll").is_file());
         assert!(root.path().join("nr/licenses/a.txt").is_file());
         assert!(!root.path().join("vodka.exe").exists());

@@ -27,8 +27,80 @@ pub struct Definition {
     launch_only: bool,
 }
 
+macro_rules! percentages {
+    ($($n:literal),+) => {
+        &[$(title::Choice { text: concat!(stringify!($n), "%"), value: $n as f64 / 100.0 }),+]
+    };
+}
+
+/// The overlays' own looks the layer keeps in the same settings.ini
+/// (`crates/larp-hle/src/settings/panels.rs`, its `EXTRA`): the F9 panel's
+/// corner, the F10 menu's size and the overlays' opacity. Keep in step.
+pub(crate) const OVERLAY_SETTINGS: &[title::Setting] = &[
+    title::Setting {
+        key: "panel_position",
+        page: Page::Picture,
+        label: "Performance overlay position",
+        about: "Choose which corner of the screen shows F9.",
+        target: title::Target::PanelScale,
+        choices: &[
+            title::Choice {
+                text: "top-left",
+                value: 0.0,
+            },
+            title::Choice {
+                text: "top-right",
+                value: 1.0,
+            },
+            title::Choice {
+                text: "bottom-left",
+                value: 2.0,
+            },
+            title::Choice {
+                text: "bottom-right",
+                value: 3.0,
+            },
+        ],
+        when: title::When::Now,
+        env: Some("LARP_PANEL_POSITION"),
+    },
+    title::Setting {
+        key: "menu_scale",
+        page: Page::Picture,
+        label: "Settings menu size",
+        about: "Resize the F10 menu and its text. The menu stays centered.",
+        target: title::Target::PanelScale,
+        choices: percentages!(75, 80, 85, 90, 95, 100, 105, 110, 115),
+        when: title::When::Now,
+        env: Some("LARP_MENU_SCALE"),
+    },
+    title::Setting {
+        key: "overlay_opacity",
+        page: Page::Picture,
+        label: "Overlay opacity",
+        about: "Lower values show more of the game behind F9, F10 and notices. Text stays solid.",
+        target: title::Target::PanelScale,
+        choices: percentages!(40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100),
+        when: title::When::Now,
+        env: Some("LARP_OVERLAY_OPACITY"),
+    },
+];
+
 fn launcher_settings() -> impl Iterator<Item = &'static title::Setting> {
-    SETTINGS.iter().filter(|def| !def.ini_only())
+    SETTINGS
+        .iter()
+        .chain(OVERLAY_SETTINGS)
+        .filter(|def| !def.ini_only())
+}
+
+/// The layer's default of `def`, as the core's settings menu shows it.
+fn default_detail(def: &title::Setting) -> Option<&'static str> {
+    match def.key {
+        "panel_position" => Some("top-left"),
+        "overlay_opacity" => Some("80%"),
+        "menu_scale" => Some("100%"),
+        _ => def.target.layer_default(),
+    }
 }
 
 pub fn definitions() -> Vec<Definition> {
@@ -38,7 +110,7 @@ pub fn definitions() -> Vec<Definition> {
             label: def.label,
             description: def.about,
             choices: def.choices.iter().map(|choice| choice.text).collect(),
-            default_detail: def.target.layer_default(),
+            default_detail: default_detail(def),
             advanced: def.page == Page::Untested,
             launch_only: def.at_launch(),
         })
@@ -107,7 +179,7 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     persist_staged(stage_write(path, data)?, path, || Ok(()))
 }
 
-// Adapted from readmet3xt-lab/Beer-by-Foxhound 7cfbd14 (GPL-3.0-or-later).
+// Adapted from GPL-3.0-or-later code (7cfbd14).
 // A scanner can briefly hold the destination open after a read. Keep the
 // synced file and recheck any concurrent edits before each replacement.
 pub(crate) fn persist_staged(

@@ -720,6 +720,12 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: 'always', label: 'Always' },
     { value: 'off', label: 'Off' },
   ],
+  panel_position: [
+    { value: 'default', label: 'Top left', matches: ['default', 'top-left'] },
+    { value: 'top-right', label: 'Top right' },
+    { value: 'bottom-left', label: 'Bottom left' },
+    { value: 'bottom-right', label: 'Bottom right' },
+  ],
   neural_style: [
     { value: 'default', label: 'Standard', matches: ['default', 'standard'] },
     { value: 'natural', label: 'Natural' },
@@ -940,7 +946,7 @@ export function renderDimensions(profile: string, resolution: string, mode: stri
 
 // Use the backend's discrete choices. Population steps are intentionally uneven.
 export const percentageKeys = new Set([
-  'draw_scale', 'crowd_density', 'traffic_density', 'panel_scale', 'left_stick_sensitivity', 'right_stick_sensitivity',
+  'draw_scale', 'crowd_density', 'traffic_density', 'panel_scale', 'menu_scale', 'overlay_opacity', 'left_stick_sensitivity', 'right_stick_sensitivity',
 ])
 
 export function percentageSlider(choices: string[], value: string, fallback = '100%') {

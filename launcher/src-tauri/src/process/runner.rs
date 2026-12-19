@@ -508,14 +508,19 @@ impl Runner {
                         }
                         "Shader preparation incomplete".into()
                     }
-                    Ok(report) if report.exit.success() && kind == Kind::Shaders && config.launch.prepare_mode != "fast" => {
+                    Ok(report)
+                        if report.exit.success()
+                            && kind == Kind::Shaders
+                            && config.launch.prepare_mode != "fast" =>
+                    {
                         let preparation = &report.diagnostics.preparation;
                         match &preparation.pipeline_unavailable {
                             Some(reason) => format!(
                                 "Shaders prepared; pipelines not prepared: {reason}. Run Prepare Shaders again when this is resolved."
                             ),
                             None if !preparation.pipeline_complete => {
-                                "Shaders prepared; recorded pipeline preparation was not confirmed".into()
+                                "Shaders prepared; recorded pipeline preparation was not confirmed"
+                                    .into()
                             }
                             None => format!("{} finished", kind.label()),
                         }

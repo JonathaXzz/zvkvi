@@ -1,6 +1,5 @@
-//! Read-only PCIe and CPU-visible VRAM diagnostics. Adapted from joshdude/PengVIn
-//! (GPL-3.0-or-later), apps/pengvin/src/run/bus.rs, 9293224623de3e6800214d2cdaad20cc475cdb5d.
-//! https://git.gtahub.st/joshdude/PengVIn
+//! Read-only PCIe and CPU-visible VRAM diagnostics. Adapted from GPL-3.0-or-later
+//! code (run/bus.rs at 9293224623de3e6800214d2cdaad20cc475cdb5d).
 use crate::pcsetup::{Check, Status};
 use std::{
     fs,
