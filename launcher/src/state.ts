@@ -130,6 +130,13 @@ class LauncherState {
   savesExtra: string | null = null
   saveSourcesRequest = 0
   saveSourcesNotice: LauncherState['notice']
+  /** vodka-rdna: whether the hardware-gated tier holds a row (`rdna-lock.ts`), bound at startup. */
+  graphicsLock: ((key: string) => boolean) | undefined
+  /** vodka-rdna: the neural rendering library and model (`nr_status`), and its refresh. */
+  nrStatus: import('./types').NrStatus | undefined
+  refreshNr: (() => Promise<void>) | undefined
+  /** vodka-rdna: asks before a Play that would start without what it needs; false cancels. */
+  beforePlay: (() => Promise<boolean>) | undefined
 }
 
 const state = new LauncherState()

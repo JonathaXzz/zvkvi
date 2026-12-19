@@ -1835,4 +1835,6 @@ export default {
   "PC Setup": "PC Kurulumu",
   "VODKA-RDNA {0} is available": "VODKA-RDNA {0} kullanıma sunuldu",
   "VODKA-RDNA version": "VODKA-RDNA sürümü",
+  "Clearing shader and pipeline cache (requested)…": "Gölgelendirici ve işlem hattı önbelleği temizleniyor (istendi)…",
+  "Could not clear shader cache; continuing update (see launcher log).": "Gölgelendirici önbelleği temizlenemedi; güncelleme sürüyor (başlatıcı günlüğüne bakın).",
 } satisfies Record<string, string>

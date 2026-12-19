@@ -3,7 +3,7 @@ import { createContext, Script } from 'node:vm'
 import test from 'node:test'
 import ts from 'typescript'
 import { launcherScript, statements } from './launcher-source.mjs'
-import { fovSlider, friendlyDescriptions, hdrSliderFields, percentageKeys, segmentedTitleControls, titleSwitchOff } from '../src/controls.ts'
+import { fovSlider, friendlyDescriptions, hdrSliderFields, neuralSliderFields, percentageKeys, segmentedTitleControls, titleSwitchOff } from '../src/controls.ts'
 import { settingCopy } from '../src/pages/settings/copy.ts'
 import { vendor } from '../src/runtimePlan.ts'
 
@@ -31,10 +31,8 @@ function launcher(hardware, saved) {
       ['frame_generation', { key: 'frame_generation', label: 'Frame generation' }], ['frame_generator', { key: 'frame_generator', label: 'Frame generator' }],
       ['hdr', { label: 'HDR' }], ['display_mode', { label: 'Display mode' }], ['texture_detail', { label: 'Texture detail' }],
     ]),
-    settingCopy, friendlyDescriptions, hdrSliderFields, segmentedTitleControls, titleSwitchOff, t: text => text, flashes: [],
+    settingCopy, friendlyDescriptions, hdrSliderFields, neuralSliderFields, segmentedTitleControls, titleSwitchOff, t: text => text, flashes: [],
     vendor, hardware, hardwarePending: true,
-    // vodka-rdna: the hardware-gated tier is off (Override) in these fixtures.
-    isLockedGraphicsKey: () => false, lockedHint: '',
     flushSettingWrites(message) {
       state.flashes.push(message)
       state.batch = { ...state.pendingSettingWrites }

@@ -1834,4 +1834,6 @@ export default {
   "Open mods folder": "فتح مجلد التعديلات",
   "VODKA-RDNA {0} is available": "يتوفر VODKA-RDNA {0}",
   "VODKA-RDNA version": "إصدار VODKA-RDNA",
+  "Clearing shader and pipeline cache (requested)…": "جارٍ مسح ذاكرة التظليل والمسارات المؤقتة (حسب الطلب)…",
+  "Could not clear shader cache; continuing update (see launcher log).": "تعذّر مسح ذاكرة التظليل المؤقتة؛ يستمر التحديث (راجع سجل المشغّل).",
 } satisfies Record<string, string>

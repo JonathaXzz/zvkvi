@@ -1835,4 +1835,6 @@ export default {
   "PC Setup": "Konfiguracja PC",
   "VODKA-RDNA {0} is available": "Dostępna jest wersja VODKA-RDNA {0}",
   "VODKA-RDNA version": "Wersja VODKA-RDNA",
+  "Clearing shader and pipeline cache (requested)…": "Czyszczenie pamięci podręcznej shaderów i potoków (na żądanie)…",
+  "Could not clear shader cache; continuing update (see launcher log).": "Nie udało się wyczyścić pamięci podręcznej shaderów; aktualizacja trwa dalej (zobacz dziennik launchera).",
 } satisfies Record<string, string>

@@ -4,7 +4,6 @@ import { t } from '../../i18n'
 import { getFieldDimState, isBusyProcess, isNvidiaGpu, renderSegmentedHtml, runtimeInstallStatus, selectedFrameGenProvider, settingValue, tx } from '../../render'
 import { state } from '../../state'
 import { esc } from '../../ui'
-import { isLockedGraphicsKey } from '../../rdna-lock'
 
 export const consoleField = launchFields.find(field => field.key === 'console')!
 
@@ -13,7 +12,7 @@ export function renderConsoleProfileControl(): string {
   const lowVram = needsMoreVram('ps5-pro')
   const options = consoleField.choices!.map(([value, label]) =>
     lowVram && value === 'ps5-pro' ? { value, label, title: 'Needs 12 GB VRAM' } : { value, label })
-  const control = renderSegmentedHtml('option', 'console', current, options, state.hardwarePending || !state.settingsLoaded || isLockedGraphicsKey('console'))
+  const control = renderSegmentedHtml('option', 'console', current, options, state.hardwarePending || !state.settingsLoaded || !!state.graphicsLock?.('console'))
   const undo = state.tab === 'Settings' && current === 'ps5-pro' && presetHistory()?.undo?.launch.console
   return `<div class="console-choice">${control}
     ${lowVram && current === 'ps5-pro' ? `<div class="quick-hint reason">${tx('Needs 12 GB VRAM')}</div>` : ''}
@@ -70,7 +69,7 @@ export function renderPresetRow(): string {
   const current = presets.find(matchesPreset)
   const history = presetHistory(current?.id)
   const reset = presets.find(item => item.id === history?.id) ?? presets.find(item => item.id === 'balanced')!
-  const pending = state.hardwarePending || !state.settingsLoaded || isLockedGraphicsKey('preset')
+  const pending = state.hardwarePending || !state.settingsLoaded || !!state.graphicsLock?.('preset')
   const buttons = presets.map(item => `<button type="button" class="seg-btn" role="radio" id="graphics-${item.id}"
     data-action="graphics-preset" data-profile="${item.id}" title="${tx(item.hint)}" aria-checked="${item === current}"
     tabindex="${item === (current ?? reset) ? 0 : -1}"${pending ? ' disabled' : ''}>${tx(item.label)}</button>`).join('')

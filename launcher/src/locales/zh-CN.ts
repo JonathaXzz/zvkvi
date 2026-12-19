@@ -2150,4 +2150,6 @@ export default {
   "Unsupported game build. Choose a folder with an unmodified game executable from a supported build.": "不支持的游戏版本。请选择包含受支持版本、未经修改的游戏可执行文件的文件夹。",
   "VODKA-RDNA {0} is available": "VODKA-RDNA {0} 已发布",
   "VODKA-RDNA version": "VODKA-RDNA 版本",
+  "Clearing shader and pipeline cache (requested)…": "正在清除着色器和管线缓存（按要求）…",
+  "Could not clear shader cache; continuing update (see launcher log).": "无法清除着色器缓存，继续更新（见启动器日志）。",
 } satisfies Record<string, string>

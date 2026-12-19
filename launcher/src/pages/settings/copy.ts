@@ -124,13 +124,45 @@ export const settingCopy: Record<string, SettingCopy> = {
   neural_rendering: {
     label: 'Neural Rendering',
     description:
-      'Runs the DLSS 5 network after FSR or XeSS on RX 7000 and RX 9000 cards. Needs a model made from your own nvngx_dlssnr.dll. Uses a lot of performance and VRAM.',
+      'Runs the DLSS 5 network after FSR or XeSS on RX 7000 and RX 9000 cards. Needs the NR package and a model made from your own nvngx_dlssnr.dll. On an RX 7900 XTX at 1080p it costs about 9.4 ms and 826 MB at 100%, 3.3 ms and 489 MB at 50%.',
     impact: { GPU: 3, VRAM: 3 },
     tag: 'DLSS 5',
   },
   neural_rendering_scale: {
     label: 'Neural Rendering resolution',
     description: 'Lower values raise the frame rate, with softer lighting detail.',
+  },
+  neural_style: {
+    label: 'Neural Rendering style',
+    description: 'The network\'s look: Standard, Natural (softer grade) or Cinematic (filmic grade). Changes at once, in F10 too.',
+  },
+  neural_intensity: {
+    label: 'Neural Rendering intensity',
+    description: 'How strongly the enhancement is applied: 0 none, 1 the network\'s own, 2 twice as strong.',
+  },
+  neural_local_structure: {
+    label: 'Neural Rendering local structure',
+    description: 'Fine surface detail the network adds: lower is smoother, higher is more detailed.',
+  },
+  neural_local_tone: {
+    label: 'Neural Rendering local tone',
+    description: 'Local contrast and light the network adds: lower is flatter, higher is more contrasted.',
+  },
+  neural_auto_mask: {
+    label: 'Skin mask',
+    description: 'Finds skin and treats it on its own, so faces can keep their own structure.',
+  },
+  neural_skin_structure: {
+    label: 'Skin structure',
+    description: 'Structure on skin with the skin mask on: -1 as the rest of the picture, 0 smooth, 1 most detail.',
+  },
+  neuralModel: {
+    label: 'Neural rendering files',
+    description: 'The NR package (nr\\vodka_nr.dll, from VODKA-RDNA\'s release) and the model, made from your own nvngx_dlssnr.dll 310.9.16 or 310.8.0. Nothing of NVIDIA\'s is downloaded.',
+  },
+  neuralReset: {
+    label: 'Reset look',
+    description: 'Style, intensity, local structure and tone, and the skin mask back to the network\'s own.',
   },
   neural_reuse: {
     label: 'Neural Rendering frame reuse',

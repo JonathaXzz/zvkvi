@@ -166,3 +166,46 @@ export function renderCustomEnv(): string {
   </div>`
 }
 
+
+/* ---------------------------------------------------------------------------
+ * Neural rendering on AMD cards (`nr.rs`)
+ * ------------------------------------------------------------------------- */
+
+/** The library and model row of Settings → Graphics → Neural rendering. */
+export function renderNeuralModel(): string {
+  const pkg = state.packages.find(item => item.id === 'nr')
+  const nr = state.nrStatus
+  const busy = state.runtimeBusy || !!state.runtimeAuto?.active || !!state.process?.active || state.updateInstalling
+  const library = nr?.outdated || pkg?.mismatched.length
+    ? t('Library made for another core (ABI {0}, needs {1}): update the NR package.', nr?.abi ?? '?', nr?.expectedAbi ?? 3)
+    : nr?.library || pkg?.status === 'Verified'
+      ? t('Library installed (nr\\vodka_nr.dll).')
+      : t('Library not installed.')
+  const installLabel = nr?.library ? t('Update NR package') : t('Install NR package')
+  const libraryOk = !!nr?.library && !nr.outdated
+  const model = nr?.model
+    ? t('Model ready ({0}).', 'dlssnr-amd')
+    : t('No model yet: extract it from your own nvngx_dlssnr.dll ({0}).', (nr?.supportedDlls ?? ['310.9.16', '310.8.0']).join(t(' or ')))
+  return `<div class="setting-row" data-row-key="neuralModel">
+    <div class="setting-info">
+      <div class="setting-label-row"><span class="setting-label">${tx('Neural rendering files')}</span></div>
+      <p class="setting-desc">${esc(library)}</p>
+      <p class="setting-desc">${esc(model)}</p>
+      ${nr?.customFolder ? `<p class="setting-desc" dir="ltr">LARP_NR_PATH: ${esc(nr.folder)}</p>` : ''}
+    </div>
+    <div class="setting-control-cell env-value">
+      ${libraryOk && pkg?.status === 'Verified' ? '' : `<button type="button" class="btn sm${libraryOk ? '' : ' primary'}" data-runtime="nr"${busy || !pkg ? ' disabled' : ''}>${icons.download}<span>${esc(installLabel)}</span></button>`}
+      <button type="button" class="btn sm" data-action="nr-extract"${busy || !nr?.extractor ? ' disabled' : ''}
+        title="${tx('Runs dlssnr_extract_model.exe on the nvngx_dlssnr.dll you pick. Nothing of NVIDIA\'s is downloaded.')}">${icons.upload}<span>${tx('Extract model from nvngx_dlssnr.dll…')}</span></button>
+    </div>
+  </div>`
+}
+
+/** Returns the neural rendering look settings to the network's own. */
+export function renderNeuralReset(): string {
+  return `<div class="setting-row" data-row-key="neuralReset">
+    <div class="setting-info"><div class="setting-label-row"><span class="setting-label">${tx('Reset look')}</span></div>
+      <p class="setting-desc">${tx('Style, intensity, local structure and tone, and the skin mask back to the network\'s own.')}</p></div>
+    <div class="setting-control-cell"><button type="button" class="btn sm" data-action="neural-reset"${state.settingsLoaded ? '' : ' disabled'}>${icons.revert}<span>${tx('Reset look')}</span></button></div>
+  </div>`
+}

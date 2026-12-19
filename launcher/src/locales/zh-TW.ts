@@ -2071,4 +2071,6 @@ export default {
   "Language of the in-game F10 settings overlay (LARP_OVERLAY_LANG). Auto follows launcher, game, or Windows language.": "遊戲內 F10 設定選單的顯示語言（LARP_OVERLAY_LANG）。自動模式會跟隨啟動器、遊戲或 Windows 語言。",
   "VODKA-RDNA {0} is available": "VODKA-RDNA {0} 已推出",
   "VODKA-RDNA version": "VODKA-RDNA 版本",
+  "Clearing shader and pipeline cache (requested)…": "正在清除著色器與管線快取（依要求）…",
+  "Could not clear shader cache; continuing update (see launcher log).": "無法清除著色器快取，繼續更新（請見啟動器記錄）。",
 } satisfies Record<string, string>

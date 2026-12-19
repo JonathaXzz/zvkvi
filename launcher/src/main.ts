@@ -1,7 +1,7 @@
 import { editRunner, resolvePendingImport, runRunnerAction } from './runner-actions'
 import type { DiagnosticLogLine, DiagnosticStatus } from './api/diagnostics'
 import { listenForProcessStatus } from './api/launcherShell'
-import { fovSetting, hdrSliderFields, percentageKeys, titleSwitchOff } from './controls'
+import { fovSetting, hdrSliderFields, neuralSliderFields, percentageKeys, titleSwitchOff } from './controls'
 import { setNotice } from './feedback'
 import { setLanguage, t } from './i18n'
 import { type ModChange } from './mods'
@@ -18,8 +18,9 @@ import {
 } from './pages/keybinds'
 import { appendLogs, refreshLogs, setAutoScroll, showProcessResult } from './pages/logs'
 import { changeMods, refreshMods, setMod } from './pages/mods'
-import { handleRdnaChange, handleRdnaClick } from './rdna'
+import { confirmNeuralRendering, handleRdnaChange, handleRdnaClick, refreshNrStatus } from './rdna'
 import { renderDriverBlockedBanner } from './rdna-view'
+import { isLockedGraphicsKey } from './rdna-lock'
 import {
   ingestLogMetrics,
   resetLiveMetrics,
@@ -140,7 +141,7 @@ function wireEvents(): void {
     try {
       const rdnaButton = button.dataset.envPresetKey || button.dataset.envRemove || button.dataset.hookRemove ||
         button.dataset.modRemove || button.dataset.openFolder || ['hardware-preset', 'graphics-override',
-        'graphics-relock', 'add-custom-env', 'add-script-hook', 'mods-add', 'zip-logs', 'toggle-diagnostic'].includes(button.dataset.action ?? '')
+        'graphics-relock', 'add-custom-env', 'add-script-hook', 'mods-add', 'zip-logs', 'toggle-diagnostic', 'nr-extract', 'neural-reset'].includes(button.dataset.action ?? '')
       if (rdnaButton) await handleRdnaClick(button, changeMods)
       else if (button.dataset.rowReset !== undefined) document.querySelector<HTMLButtonElement>('.focused .revert-btn, .focused [data-clear-path]')?.click()
       else if (button.dataset.sub) selectSub(button.dataset.sub)
@@ -340,7 +341,7 @@ function wireEvents(): void {
         const steps = ['off', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '1']
         saveTitleSetting(key, steps[idx] ?? 'default', undefined, 180)
         syncSliderInPlace(key)
-      } else if (key === 'first_person_fov' || hdrSliderFields.includes(key)) {
+      } else if (key === 'first_person_fov' || hdrSliderFields.includes(key) || neuralSliderFields.includes(key)) {
         saveTitleSetting(key, fovSetting(state.definitions.get(key)?.choices ?? [], idx), undefined, 180)
         syncSliderInPlace(key)
       } else if (percentageKeys.has(key)) {
@@ -653,6 +654,9 @@ async function detectHardware(): Promise<void> {
 }
 
 state.runtimeAuto = createRuntimeAuto()
+state.graphicsLock = isLockedGraphicsKey
+state.refreshNr = refreshNrStatus
+state.beforePlay = confirmNeuralRendering
 void main().catch(error => {
   if (el('notice')) setNotice(error, true)
   else {

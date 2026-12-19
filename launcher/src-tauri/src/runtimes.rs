@@ -95,6 +95,8 @@ enum Source {
     },
     /// The replacement shaders of upstream VODKA's newest release (`sync_latest_shaders`).
     LatestOgVodkaShaders,
+    /// `vodka-nr-win64.zip` of this fork's release (`install_nr`).
+    RdnaNr,
 }
 
 struct Package {
@@ -121,6 +123,14 @@ impl Package {
 }
 
 const PACKAGES: &[Package] = &[
+    Package {
+        id: "nr",
+        title: "VODKA-RDNA neural rendering",
+        detail: "AMD neural rendering library (nr\\vodka_nr.dll) from VODKA-RDNA's release, with the model extractor. The model comes from your own nvngx_dlssnr.dll.",
+        folder: "nr",
+        source: Source::RdnaNr,
+        members: &[],
+    },
     Package {
         id: "shaders",
         title: "VODKA replacement shaders (latest)",
@@ -503,6 +513,17 @@ fn status(root: &Path, package: &Package) -> Status {
                 mismatched.push(name.clone());
             }
         }
+    } else if matches!(package.source, Source::RdnaNr) {
+        let library = dir.join(crate::nr::LIBRARY);
+        if !library.is_file() {
+            missing.push(crate::nr::LIBRARY.to_owned());
+        } else if crate::nr::library_abi(&library) != Some(crate::nr::ABI) {
+            // Made for another core: "update the NR package".
+            mismatched.push(crate::nr::LIBRARY.to_owned());
+        }
+        if !dir.join(crate::nr::EXTRACTOR).is_file() {
+            missing.push(crate::nr::EXTRACTOR.to_owned());
+        }
     } else {
         for member in package.members {
             let file = dir.join(member.name);
@@ -549,11 +570,11 @@ pub fn list(root: Option<&Path>) -> Vec<Status> {
                     detail: package.detail,
                     folder: package.folder,
                     status: State::Missing,
-                    missing: package
-                        .members
-                        .iter()
-                        .map(|file| file.name.to_owned())
-                        .collect(),
+                    missing: if matches!(package.source, Source::RdnaNr) {
+                        vec![crate::nr::LIBRARY.to_owned(), crate::nr::EXTRACTOR.to_owned()]
+                    } else {
+                        package.members.iter().map(|file| file.name.to_owned()).collect()
+                    },
                     mismatched: Vec::new(),
                 }
             }
@@ -915,6 +936,12 @@ fn install_one(
         })?;
         return Ok(());
     }
+    if matches!(package.source, Source::RdnaNr) {
+        batch.remaining()?;
+        return install_nr(root, |message, bytes, total| {
+            progress(app, package, message, bytes, total);
+        });
+    }
     let (dir, _guard) = prepare_dir(root, package)?;
     let report = |message: &str, bytes, total| progress(app, package, message, bytes, total);
     let missing = batch.automatic.then_some(current.missing.as_slice());
@@ -956,7 +983,7 @@ fn install_one(
             }
             staged
         }
-        Source::LatestOgVodkaShaders => unreachable!("handled above"),
+        Source::LatestOgVodkaShaders | Source::RdnaNr => unreachable!("handled above"),
     };
     progress(app, package, "Installing verified files", 0, None);
     guarded_commit(&dir, staged, Some(batch))
@@ -1028,6 +1055,11 @@ pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Resu
             .to_string_lossy();
         progress(app, package, &format!("Verifying {display}"), 0, None);
         let mut source = File::open(file).with_context(|| format!("Opening {}", file.display()))?;
+        if matches!(package.source, Source::RdnaNr) {
+            let _transaction = crate::updater::begin_file_transaction()?;
+            extract_nr(source, root, None)?;
+            continue;
+        }
         if matches!(package.source, Source::LatestOgVodkaShaders) {
             ensure!(
                 display.to_ascii_lowercase().ends_with(".zip"),
@@ -1340,6 +1372,90 @@ fn download_stream(
     on_progress(label, bytes, total);
     file.seek(SeekFrom::Start(0))?;
     Ok(file)
+}
+
+/// The `nr/` members of `vodka-nr-win64.zip`, verified against `sha256`
+/// when it is given, written into `nr` beside the core.
+fn extract_nr(mut archive: impl Read + Seek, root: &Path, sha256: Option<&str>) -> Result<usize> {
+    if let Some(expected) = sha256 {
+        verify(&hash(&mut archive, MAX_DOWNLOAD)?, expected, crate::updater::NR_ASSET_NAME)?;
+        archive.seek(SeekFrom::Start(0))?;
+    }
+    let mut zip = ZipArchive::new(archive).context("Opening the neural rendering archive")?;
+    let dir = root.join("nr");
+    fs::create_dir_all(&dir)?;
+    let mut staged = Vec::new();
+    for index in 0..zip.len() {
+        let mut entry = zip.by_index(index)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let normalized = entry.name().replace('\\', "/");
+        let Some(relative) = normalized.strip_prefix("nr/") else {
+            continue;
+        };
+        let mut clean = PathBuf::new();
+        for part in Path::new(relative).components() {
+            match part {
+                std::path::Component::Normal(part) => clean.push(part),
+                _ => bail!("Unexpected path in the neural rendering archive: {normalized}"),
+            }
+        }
+        if clean.as_os_str().is_empty() {
+            continue;
+        }
+        let destination = dir.join(&clean);
+        let parent = destination.parent().context("Missing folder")?.to_owned();
+        fs::create_dir_all(&parent)?;
+        let mut output = NamedTempFile::new_in(&parent)?;
+        let bytes = std::io::copy(&mut entry.by_ref().take(MAX_MEMBER + 1), &mut output)?;
+        ensure!(bytes <= MAX_MEMBER, "{normalized} exceeds the file size limit");
+        output.as_file().sync_all()?;
+        staged.push((output, destination));
+    }
+    ensure!(
+        staged.iter().any(|(_, path): &(NamedTempFile, PathBuf)| path
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(crate::nr::LIBRARY))),
+        "The archive has no nr/{}",
+        crate::nr::LIBRARY
+    );
+    let count = staged.len();
+    for (file, destination) in staged {
+        file.persist(&destination)
+            .with_context(|| format!("Installing {} (close the game first)", destination.display()))?;
+    }
+    Ok(count)
+}
+
+/// Downloads `vodka-nr-win64.zip` of this version's release (else of the
+/// newest that has one), checks it against the release's SHA256SUMS.txt and
+/// puts its `nr/` folder beside the core.
+pub fn install_nr(root: &Path, mut on_progress: impl FnMut(&str, u64, Option<u64>)) -> Result<()> {
+    on_progress("Checking VODKA-RDNA's release…", 0, None);
+    let (tag, url, sums_url) = crate::updater::nr_package()?;
+    let client = reqwest::blocking::Client::builder()
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(900))
+        .user_agent(format!("VODKA-Launcher/{}", crate::updater::CURRENT_VERSION))
+        .build()?;
+    let sums = client
+        .get(&sums_url)
+        .send()
+        .and_then(|response| response.error_for_status())
+        .and_then(|response| response.text())
+        .context("Fetching SHA256SUMS.txt")?;
+    let expected = parse_checksum(&sums, crate::updater::NR_ASSET_NAME).with_context(|| {
+        format!("SHA256SUMS.txt of {tag} does not list {}", crate::updater::NR_ASSET_NAME)
+    })?;
+    let label = format!("Downloading {} ({tag})", crate::updater::NR_ASSET_NAME);
+    let archive = download_stream(&client, root, &url, &label, &mut on_progress)?;
+    on_progress("Verifying archive files", 0, None);
+    let _transaction = crate::updater::begin_file_transaction()?;
+    on_progress("Installing verified files", 0, None);
+    extract_nr(archive, root, Some(&expected))?;
+    Ok(())
 }
 
 /// Checks the latest release on OG VODKA (`skuza-oss/vodka` on GitHub)
@@ -1829,5 +1945,42 @@ mod tests {
         let st2 = status(root.path(), lookup("shaders").unwrap());
         assert!(st2.status == State::Verified);
         assert!(st2.title.contains("v0.7.1"));
+    }
+
+    #[test]
+    fn nr_archive_installs_only_its_nr_folder() {
+        use std::io::Cursor;
+        use zip::write::SimpleFileOptions;
+        let make_zip = |entries: &[(&str, &[u8])]| -> Vec<u8> {
+            let mut buf = Cursor::new(Vec::new());
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            for (name, data) in entries {
+                zw.start_file(*name, SimpleFileOptions::default()).unwrap();
+                zw.write_all(data).unwrap();
+            }
+            zw.finish().unwrap();
+            buf.into_inner()
+        };
+        let root = tempfile::tempdir().unwrap();
+        let good = make_zip(&[
+            ("nr/vodka_nr.dll", b"dll"),
+            ("nr/dlssnr_extract_model.exe", b"exe"),
+            ("nr/licenses/a.txt", b"l"),
+            ("vodka.exe", b"ignored"),
+        ]);
+        let sha = hash(Cursor::new(&good), MAX_DOWNLOAD).unwrap();
+        assert!(extract_nr(Cursor::new(&good), root.path(), Some(&"0".repeat(64))).is_err());
+        assert_eq!(extract_nr(Cursor::new(&good), root.path(), Some(&sha)).unwrap(), 3);
+        assert!(root.path().join("nr/vodka_nr.dll").is_file());
+        assert!(root.path().join("nr/licenses/a.txt").is_file());
+        assert!(!root.path().join("vodka.exe").exists());
+        let status = status(root.path(), lookup("nr").unwrap());
+        // A file that is not the library's PE build reads as another version.
+        assert_eq!(status.mismatched, ["vodka_nr.dll"]);
+        assert!(status.missing.is_empty());
+        let evil = make_zip(&[("nr/../vodka.exe", b"x"), ("nr/vodka_nr.dll", b"dll")]);
+        assert!(extract_nr(Cursor::new(&evil), root.path(), None).is_err());
+        let empty = make_zip(&[("nr/readme.txt", b"x")]);
+        assert!(extract_nr(Cursor::new(&empty), root.path(), None).is_err());
     }
 }

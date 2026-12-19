@@ -210,6 +210,7 @@ async function refreshRuntimes(rerender = true): Promise<void> {
   } finally {
     if (request === state.runtimeRequest) {
       state.runtimeLoading = false
+      void state.refreshNr?.()
       if ((firstCheck || previousMismatch !== state.coreMismatch) && state.runtimesChecked) state.runtimeAuto?.changed()
       else state.runtimeAuto?.settled()
       if (state.tab === 'System') views.renderPane()

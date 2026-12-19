@@ -7,9 +7,11 @@ import { open } from '@tauri-apps/plugin-dialog'
 import { confirmAction } from './confirm'
 import { flashSaved, setNotice } from './feedback'
 import { t } from './i18n'
-import { saveConfig } from './persistence'
+import { saveConfig, saveTitleSetting } from './persistence'
+import { neuralLookFields } from './controls'
+import { settingValue } from './render'
 import { state } from './state'
-import type { PresetApplyReply, Values } from './types'
+import type { NrStatus, PresetApplyReply, Values } from './types'
 import { activeTierId, displayToken, presetUi } from './rdna-view'
 import { esc } from './ui'
 import { views } from './views'
@@ -229,6 +231,13 @@ export async function handleRdnaClick(
         : t('Diagnostic Mode disabled: next launch returns to normal performance logging.'))
       return true
     }
+    case 'nr-extract':
+      await extractNrModel()
+      return true
+    case 'neural-reset':
+      for (const key of neuralLookFields) if (state.definitions.has(key)) saveTitleSetting(key, 'default', t('Reset look'))
+      views.refreshSettingsViewPreservingFocus()
+      return true
     case 'zip-logs': {
       const path = await invoke<string>('zip_logs', { config: state.config })
       setNotice(t('Saved logs to {0}', path))
@@ -260,4 +269,52 @@ export function handleRdnaChange(
     return true
   }
   return false
+}
+
+/* ---------------------------------------------------------------------------
+ * Neural rendering (`nr.rs`)
+ * ------------------------------------------------------------------------- */
+
+export async function refreshNrStatus(): Promise<void> {
+  if (!state.config?.paths.larpExe) return
+  try {
+    state.nrStatus = await invoke<NrStatus>('nr_status', { config: state.config })
+  } catch {
+    state.nrStatus = undefined
+  }
+  if (state.tab === 'Settings' && state.settingsTab === 'graphics') views.refreshSettingsViewPreservingFocus()
+}
+
+async function extractNrModel(): Promise<void> {
+  const picked = await open({
+    title: t('Choose your nvngx_dlssnr.dll'),
+    multiple: false,
+    filters: [{ name: 'nvngx_dlssnr.dll', extensions: ['dll'] }],
+  })
+  if (typeof picked !== 'string') return
+  try {
+    const output = await invoke<string>('extract_nr_model', { config: state.config, dll: picked })
+    setNotice(t('Model extracted. Neural rendering can run.') + (output ? '\n' + output : ''))
+  } catch (error) {
+    setNotice(error, true)
+  } finally {
+    await refreshNrStatus()
+  }
+}
+
+/** Before Play: neural rendering on, but its card, upscaler, library or model is missing. */
+export async function confirmNeuralRendering(): Promise<boolean> {
+  if (settingValue('neural_rendering') !== 'on' || !state.definitions.has('neural_rendering')) return true
+  await refreshNrStatus()
+  const nr = state.nrStatus
+  const problems: string[] = []
+  if (!['rdna3', 'rdna4'].includes(state.hardware?.arch ?? '')) problems.push(t('Needs an AMD Radeon RX 7000 or RX 9000 card.'))
+  if (!['default', 'fsr', 'xess'].includes(settingValue('upscaler'))) problems.push(t('Only with Upscaler set to FSR, XeSS or Auto.'))
+  if (!nr?.library) problems.push(t('The neural rendering library (nr\\vodka_nr.dll) is not installed.'))
+  else if (nr.outdated) problems.push(t('The neural rendering library is made for another core: update the NR package.'))
+  if (nr && !nr.model) problems.push(t('No model yet: extract it from your own nvngx_dlssnr.dll ({0}).', nr.supportedDlls.join(t(' or '))))
+  if (!problems.length) return true
+  const body = `<p>${tx('Neural Rendering is on, but it will not run:')}</p><ul>${problems.map(problem => `<li>${esc(problem)}</li>`).join('')}</ul>
+    <p>${tx('The game still starts, with the upscaler\'s picture.')}</p>`
+  return confirmAction(t('Neural Rendering will not run'), body, t('Play anyway'))
 }

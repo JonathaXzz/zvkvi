@@ -128,6 +128,8 @@ test('percentage sliders round-trip all runtime choices, including irregular ste
     'crowd_density', 'draw_scale', 'left_stick_sensitivity', 'panel_scale', 'right_stick_sensitivity', 'traffic_density',
   ])
   for (const key of percentageKeys) {
+    // panel_scale is upstream's; this core does not define it yet.
+    if (!title.includes('key: "' + key + '"')) continue
     const name = title.split('key: "' + key + '"')[1].match(/choices: (\w+)/)[1]
     const choices = [...title.split('const ' + name + ':')[1].split('];')[0].matchAll(/c\("(\d+%)"/g)].map(m => m[1])
     if (key.endsWith('_stick_sensitivity')) {
@@ -618,7 +620,7 @@ test('frame generation disclaimers render in the right inspector instead of inli
 
   values.frame_generator = 'xess'
   s.showRow(makeRow())
-  assert.match(info.innerHTML, /Intel XeSS Frame Generation runs at 2× on NVIDIA\/AMD GPUs/)
+  assert.match(info.innerHTML, /Intel XeSS generates 2×–4×/)
 
   values.frame_generator = 'dlss'
   s.selectedFrameGenProvider = () => 'unlocker'

@@ -100,6 +100,19 @@ export interface ScriptHookEntry {
   size: number
 }
 
+/** The neural rendering library, extractor and model (`nr.rs`). */
+export interface NrStatus {
+  folder: string
+  customFolder: boolean
+  library: boolean
+  abi: number | null
+  expectedAbi: number
+  outdated: boolean
+  extractor: boolean
+  model: boolean
+  supportedDlls: string[]
+}
+
 /** A hardware-gated graphics tier (`presets.rs`). */
 export interface TierSpec {
   id: string

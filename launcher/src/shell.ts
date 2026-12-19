@@ -571,6 +571,7 @@ async function launchProcess(kind: ProcessKind, playAfter = false): Promise<void
       if (requiredSetupFailure() || state.process?.active || state.runtimeBusy || state.setupBusy || state.updateInstalling ||
           edit !== state.cacheEdit || revision !== state.updateRevision || !pathsReady(kind, state.pathStates)) return
     }
+    if (kind === 'play' && state.beforePlay && !await state.beforePlay()) return
     if (kind === 'shaders') setPlayWhenDone(playAfter)
     await invoke<void>('start_process', { config: state.config, kind, changes: {} })
   } catch (error) {

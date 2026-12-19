@@ -6,7 +6,6 @@ import { state } from '../../state'
 import { esc } from '../../ui'
 import { renderFitHint } from '../../vram-fit'
 import { settingCopy } from './copy'
-import { isLockedGraphicsKey } from '../../rdna-lock'
 
 const customHint = 'Your own mix of the settings below.'
 
@@ -28,7 +27,7 @@ export function renderGraphicsTop(fit: ConfigFit): string {
   const current = presets.find(matchesPreset)
   const history = presetHistory(current?.id)
   const entry = current ?? presets.find(item => item.id === history?.id) ?? presets.find(item => item.id === 'balanced')!
-  const pending = state.hardwarePending || !state.settingsLoaded || isLockedGraphicsKey('preset')
+  const pending = state.hardwarePending || !state.settingsLoaded || !!state.graphicsLock?.('preset')
   const art = (id: string) => `<canvas width="264" height="264" data-art="${id}" aria-hidden="true"></canvas>`
   const hint = renderFitHint(fit) + (history?.undo && !history.undo.launch.console
     ? `<button type="button" class="link-btn" id="undo-preset" data-action="undo-preset">${tx('Undo')}</button>` : '')

@@ -443,13 +443,9 @@ export const keybindGroups: KeybindGroupMeta[] = [
   {
     title: 'Vehicles and aircraft',
     actions: [
-      { key: 'Horn', label: 'Horn', pad: 'LS', description: '' },
       { key: 'Handbrake', label: 'Handbrake', pad: 'Car A', description: 'Car handbrake while driving; Space stays Jump on foot and boats.' },
       { key: 'AircraftYawLeft', label: 'Aircraft yaw left', pad: 'Air X', description: 'Rudder yaw left while flying planes, helicopters, or blimps (Q by default).' },
       { key: 'AircraftYawRight', label: 'Aircraft yaw right', pad: 'Air B', description: 'Rudder yaw right while flying planes, helicopters, or blimps (E by default).' },
-      { key: 'AircraftPitchForward', label: 'Aircraft pitch forward', pad: 'LS Up', description: 'Lower the nose. Bind both pitch directions to use forward/back for throttle.' },
-      { key: 'AircraftPitchBack', label: 'Aircraft pitch back', pad: 'LS Down', description: 'Raise the nose. Clear either pitch direction to restore forward/back for pitch.' },
-      { key: 'AircraftGear', label: 'Landing gear', pad: 'LS', description: 'Toggle landing gear while piloting. This key takes priority over Quick Throw.' },
     ],
   },
   {
@@ -524,6 +520,12 @@ export const graphicsTabFields: string[] = [
 
 /** HDR picture sliders, used only while HDR10 is on. The first and last are in nits. */
 export const hdrSliderFields: string[] = ['hdr_peak_brightness', 'hdr_black_level', 'hdr_brightness', 'hdr_paper_white']
+
+/** The neural rendering look sliders (live in F10 too); they snap to the core's choices. */
+export const neuralSliderFields: string[] = ['neural_intensity', 'neural_local_structure', 'neural_local_tone', 'neural_skin_structure']
+
+/** Every look setting of neural rendering, which "Reset look" returns to their defaults. */
+export const neuralLookFields: string[] = ['neural_style', ...neuralSliderFields, 'neural_auto_mask']
 
 /** Controller settings. */
 export const dualsenseFields: string[] = ['dsInput', 'dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics']
@@ -617,13 +619,19 @@ export const friendlyDescriptions: Record<string, string> = {
   upscaler_mode: 'Higher quality looks sharper. Performance gives more FPS.',
   ray_reconstruction: 'Uses AI to make ray-traced reflections and shadows cleaner.',
   neural_rendering: 'Experimental DLSS 5 lighting and detail on FSR or XeSS, off by default. RX 7000 and RX 9000 cards. Needs a model made from your own nvngx_dlssnr.dll (see the README).',
+  neural_style: 'Standard, Natural (softer grade) or Cinematic (filmic grade). Changes at once.',
+  neural_intensity: '0 none, 1 the network\'s own, 2 twice as strong.',
+  neural_local_structure: 'Lower is smoother, higher is more detailed.',
+  neural_local_tone: 'Lower is flatter, higher is more contrasted.',
+  neural_auto_mask: 'Treats skin on its own, so faces keep their own structure.',
+  neural_skin_structure: '-1 as the rest of the picture, 0 smooth, 1 most detail. Needs the skin mask.',
   neural_reuse: 'Frames rebuilt after each one the network runs on. More FPS for some card memory; fast motion looks worse.',
   fsr_version: 'Which AMD FSR runs: FSR 4 or FSR 3.1. Auto uses FSR 4 on RX 9000 cards and FSR 3.1 on older cards.',
   anti_lag: 'AMD Anti-Lag 2: the Radeon driver starts each game tick as late as the card can take its frame. Adrenalin 24 or newer.',
   swap_face_buttons: 'Match Nintendo controller labels in the game and the F10 menu. Keyboard bindings stay unchanged.',
   neural_rendering_scale: 'Lower values boost FPS with softer AI lighting.',
   upscaler_sharpening: '',
-  upscaler_sharpener: 'AMD RCAS/CAS filter for DLSS and XeSS: RCAS prevents halos and damps RT grain (default); CAS adds extra micro-contrast pop.',
+  upscaler_sharpener: 'RCAS looks natural, CAS (DLSS) boosts detail, NIS sharpens edges.',
   frame_generation: 'Adds extra frames for smoother motion.',
   frame_generator: 'DLSS needs an RTX card. FSR works on most GPUs.',
   reflex: 'Lowers input lag. Boost keeps GPU clocks high.',
@@ -681,6 +689,7 @@ export const titleSwitchOff: Partial<Record<string, string>> = {
   frame_warp: 'off',
   anti_lag: 'off',
   swap_face_buttons: 'off',
+  neural_auto_mask: 'off',
 }
 
 export const automaticSwitchOptions: SegmentedOption[] = [
@@ -703,13 +712,24 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
   ],
   frame_rate: [
     { value: 'default', label: 'Auto' },
-    // This core offers 20 to 60 FPS in five-frame steps.
-    ...['20', '25', '30', '35', '40', '45', '50', '55', '60'].map(value => ({ value, label: value })),
+    // This core offers 20 to 60 FPS in five-frame steps, and 120.
+    ...['20', '25', '30', '35', '40', '45', '50', '55', '60', '120'].map(value => ({ value, label: value })),
   ],
   perf_alerts: [
     { value: 'auto', label: 'Auto', matches: ['default', 'auto'] },
     { value: 'always', label: 'Always' },
     { value: 'off', label: 'Off' },
+  ],
+  neural_style: [
+    { value: 'default', label: 'Standard', matches: ['default', 'standard'] },
+    { value: 'natural', label: 'Natural' },
+    { value: 'cinematic', label: 'Cinematic' },
+  ],
+  neural_reuse: [
+    { value: 'default', label: 'Off', matches: ['default', 'off'] },
+    { value: '1', label: '1' },
+    { value: '2', label: '2' },
+    { value: '3', label: '3' },
   ],
   fsr_version: [
     { value: 'default', label: 'Auto' },
@@ -731,6 +751,7 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
   upscaler_sharpener: [
     { value: 'default', label: 'RCAS', matches: ['default', 'rcas'] },
     { value: 'cas', label: 'CAS' },
+    { value: 'nis', label: 'NIS' },
   ],
   frame_generation: [
     { value: 'default', label: 'Off', matches: ['default', 'off'] },

@@ -1990,4 +1990,6 @@ export default {
   "Open mods folder": "MOD フォルダーを開く",
   "VODKA-RDNA {0} is available": "VODKA-RDNA {0} が利用可能です",
   "VODKA-RDNA version": "VODKA-RDNA のバージョン",
+  "Clearing shader and pipeline cache (requested)…": "シェーダーとパイプラインのキャッシュを消去しています (要求どおり)…",
+  "Could not clear shader cache; continuing update (see launcher log).": "シェーダーキャッシュを消去できませんでした。更新を続けます (ランチャーのログを参照)。",
 } satisfies Record<string, string>

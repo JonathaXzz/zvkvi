@@ -21,7 +21,6 @@ import { ShaderStats } from '../shaderStats'
 import { state } from '../state'
 import { type LogLine, type ProcessKind } from '../types'
 import { esc } from '../ui'
-import { renderDriverBlockedBanner } from '../rdna-view'
 import { type Page, views } from '../views'
 import { consoleField } from './settings/presets'
 import { firstRunPlayHint, firstRunReady, firstRunSubtitle, renderFirstRunSetup, showFirstRun, updateFirstRunActions } from './first-run'
@@ -210,7 +209,7 @@ function updateQuickGraphics(): void {
 
 export function launchNotices(): string {
   return `
-      <div id="driver-block">${renderDriverBlockedBanner()}</div>
+      <div id="driver-block"></div>
       <section id="crash-card" tabindex="-1" aria-labelledby="crash-title" hidden></section>
       <div class="update-banner" id="update-banner" role="region" aria-label="${tx('VODKA update')}" hidden></div>
       <div class="callout" id="shader-result" hidden>

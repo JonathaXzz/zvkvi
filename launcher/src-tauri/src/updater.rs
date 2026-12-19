@@ -331,6 +331,27 @@ fn release_info(source: Source, release: GitHubRelease) -> UpdateInfo {
     }
 }
 
+/// Where this launcher's neural rendering package is: the archive and the
+/// checksums of the release of this version, else of the newest release
+/// that has one. (tag, archive URL, checksums URL)
+pub(crate) fn nr_package() -> Result<(String, String, String)> {
+    let releases = fetch_releases(Source::GitHub, "?per_page=20")?;
+    let infos: Vec<UpdateInfo> = releases
+        .into_iter()
+        .map(|release| release_info(Source::GitHub, release))
+        .filter(|info| info.nr_url.is_some() && info.checksums_url.is_some())
+        .collect();
+    let info = infos
+        .iter()
+        .find(|info| info.latest_version == CURRENT_VERSION)
+        .or_else(|| infos.first())
+        .with_context(|| format!("No VODKA-RDNA release has {NR_ASSET_NAME} yet"))?;
+    let url = info.nr_url.clone().unwrap_or_default();
+    let sums = info.checksums_url.clone().unwrap_or_default();
+    ensure!(allowed_update_url(&url) && allowed_update_url(&sums), "Refusing a download from an unknown host");
+    Ok((format!("v{}", info.latest_version), url, sums))
+}
+
 /// Older releases that can be installed again (each with its archive and
 /// checksums), newest first: the rollback list under Settings → Launcher.
 pub fn previous_releases() -> Result<Vec<UpdateInfo>> {
@@ -1001,13 +1022,7 @@ pub fn install_and_restart(
             match download_verified(app, &client, &info, &install_dir, url, NR_ASSET_NAME, None) {
                 Ok(file) => Some(file),
                 Err(error) => {
-                    emit_progress(
-                        app,
-                        "installing",
-                        format!("Skipping {NR_ASSET_NAME}: {error:#}"),
-                        0,
-                        None,
-                    );
+                    eprintln!("Skipping {NR_ASSET_NAME}: {error:#}");
                     None
                 }
             }
@@ -1101,7 +1116,7 @@ pub fn install_and_restart(
     emit_progress(
         app,
         "restarting",
-        format!("Updated to v{} — restarting VODKA…", info.latest_version),
+        format!("Installed v{} - restarting VODKA...", info.latest_version),
         0,
         None,
     );

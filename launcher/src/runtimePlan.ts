@@ -87,6 +87,9 @@ export function runtimePlan(packages: Package[], gpu: Hardware | undefined, sele
     wanted.add('streamline')
     if (!selected.customUnlocker) wanted.add('mfg')
   }
+  // vodka-rdna: the synced replacement shaders, and AMD neural rendering's library when it is on.
+  wanted.add('shaders')
+  if (selected.neuralRendering && target === 'amd') wanted.add('nr')
   const recommended = packages.filter(pkg => wanted.has(pkg.id))
   const optional = packages.filter(pkg => !wanted.has(pkg.id))
   const pending = recommended.filter(pkg => pkg.status !== 'Verified')

@@ -9,6 +9,7 @@ mod first_run;
 mod hardware;
 mod instance;
 mod mods;
+mod nr;
 mod pcsetup;
 mod platform;
 mod presets;
@@ -1017,6 +1018,28 @@ fn validate_script_hook(path: PathBuf) -> Reply<PathBuf> {
     reply(mods::validate_script_hook(&path))
 }
 
+/// The neural rendering library, extractor and model (`nr.rs`).
+#[tauri::command]
+fn nr_status(state: State<'_, Launcher>, config: Config) -> nr::NrStatus {
+    nr::status(&runtime_root(&state, &config), &config)
+}
+
+/// Makes the neural rendering model from the player's own nvngx_dlssnr.dll.
+#[tauri::command]
+async fn extract_nr_model(state: State<'_, Launcher>, config: Config, dll: PathBuf) -> Reply<String> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        let (_operation, _settings) = begin_operation(&state, "Another launcher operation is in progress")?;
+        if state.runner.busy() {
+            return Err("Stop the game before extracting the model.".into());
+        }
+        let root = runtime_root(&state, &config);
+        reply(nr::extract_model(&root, &config, &dll))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// Opens a folder the UI shows (a script hook's, a mod's).
 #[tauri::command]
 fn open_folder(path: PathBuf) -> Reply<()> {
@@ -1222,6 +1245,8 @@ fn main() {
             validate_script_hook,
             open_folder,
             zip_logs,
+            nr_status,
+            extract_nr_model,
             finish_close,
             platform::check_setup,
             platform::install_compiler_ipc,

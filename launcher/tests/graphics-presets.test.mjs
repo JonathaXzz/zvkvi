@@ -31,8 +31,6 @@ function fixture(arch = 'ampere') {
     hdrSliderFields: [], writes: [], pendingSettingWrites: {}, packages: [], runtimesChecked: true,
     t, tx: t, listSeparator: () => ', ', esc: String, icons: {}, launchFields, consoleField: launchFields.find(f => f.key === 'console'),
     isLaunchModified: () => false, defaultUpscalerMode, outputSize, segmentedTitleControls,
-    // vodka-rdna: the hardware-gated tier is off (Override) in these fixtures.
-    isLockedGraphicsKey: () => false,
     isNvidiaGpu: () => arch !== 'rdna3', isBusyProcess: () => false, getFieldDimState: () => ({ disabled: false }),
     renderFitHint: () => '', renderResolutionSelectHtml: () => app.defaultResolutionLabel(),
     renderProfileSelect: () => '<select>',
@@ -272,7 +270,7 @@ test('Graphics shows the active preset, gated Pro and a profile-scoped one-step 
   const choices = [...html.matchAll(/data-seg-key="console" data-seg-value="([^"]+)"/g)].map(m => m[1])
   assert.deepEqual(choices, ['series-s', 'series-x', 'ps5-pro'])
   assert.deepEqual(segmentedTitleControls.frame_generation.map(o => o.value), ['default', '2x', '3x', '4x'])
-  assert.deepEqual(segmentedTitleControls.frame_rate.map(o => o.value), ['default', '20', '25', '30', '35', '40', '45', '50', '55', '60'])
+  assert.deepEqual(segmentedTitleControls.frame_rate.map(o => o.value), ['default', '20', '25', '30', '35', '40', '45', '50', '55', '60', '120'])
   app.hardware.vramBytes = 11.49 * 2 ** 30
   assert.doesNotMatch(app.renderConsoleProfileControl(), /data-seg-value="ps5-pro"[^>]*disabled/)
   assert.doesNotMatch(app.renderConsoleProfileControl(), /quick-hint/)

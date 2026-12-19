@@ -39,7 +39,7 @@ function refineFailureNotice({ kind, message: raw, startupError, total }: Proces
   }
   if (startupError === 'gameBuild') {
     return {
-      text: 'Unsupported game build. Choose a folder with an unmodified game executable from a supported build.',
+      text: 'Unsupported game build. Choose a folder with an unmodified game_scarlett_master.exe from a supported build.',
       actions: [{ label: 'Choose Folder', action: 'notice-pick-game', primary: true }, logs],
     }
   }

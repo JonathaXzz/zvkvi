@@ -37,13 +37,9 @@ pub const ACTION_KEYS: &[&str] = &[
     "SwitchShoulder",
     "Dive",
     "VehicleAim",
-    "Horn",
     "Handbrake",
     "AircraftYawLeft",
     "AircraftYawRight",
-    "AircraftPitchForward",
-    "AircraftPitchBack",
-    "AircraftGear",
     "Focus",
     "RightStickMouse",
     "LookUp",
@@ -59,11 +55,9 @@ pub const SINGLE_KEY_ACTIONS: &[&str] = &[
     "SwitchShoulder",
     "Dive",
     "VehicleAim",
-    "Horn",
     "Handbrake",
     "AircraftYawLeft",
     "AircraftYawRight",
-    "AircraftGear",
     "RightStickMouse",
 ];
 
@@ -75,13 +69,9 @@ const BACKFILL_ACTIONS: &[&str] = &[
     "SwitchShoulder",
     "Dive",
     "VehicleAim",
-    "Horn",
     "Handbrake",
     "AircraftYawLeft",
     "AircraftYawRight",
-    "AircraftPitchForward",
-    "AircraftPitchBack",
-    "AircraftGear",
     "Focus",
     "RightStickMouse",
 ];
@@ -143,7 +133,7 @@ impl Default for Bindings {
             ("LS", &["Ctrl"][..]),
             ("RS", &["C", "Mouse3"][..]),
             ("Menu", &["Esc"][..]),
-            ("View", &["V"][..]),
+            ("View", &["V", "M"][..]),
             ("DpadUp", &["Up"][..]),
             ("DpadDown", &["Down"][..]),
             ("DpadLeft", &["Left"][..]),
@@ -153,13 +143,9 @@ impl Default for Bindings {
             ("SwitchShoulder", &["X"][..]),
             ("Dive", &["Ctrl"][..]),
             ("VehicleAim", &["Mouse2"][..]),
-            ("Horn", &["N"][..]),
             ("Handbrake", &["Space"][..]),
             ("AircraftYawLeft", &["Q"][..]),
             ("AircraftYawRight", &["E"][..]),
-            ("AircraftPitchForward", &["Shift"][..]),
-            ("AircraftPitchBack", &["Ctrl"][..]),
-            ("AircraftGear", &["G"][..]),
             ("Focus", &["CapsLock", "Mouse4"][..]),
             ("RightStickMouse", &["Alt"][..]),
             ("LookUp", &["I"][..]),
@@ -795,13 +781,9 @@ pub fn format_ini(b: &Bindings) -> String {
         "SwitchShoulder",
         "Dive",
         "VehicleAim",
-        "Horn",
         "Handbrake",
         "AircraftYawLeft",
         "AircraftYawRight",
-        "AircraftPitchForward",
-        "AircraftPitchBack",
-        "AircraftGear",
         "Focus",
         "RightStickMouse",
     ] {
@@ -1170,43 +1152,6 @@ mod tests {
     }
 
     #[test]
-    fn aircraft_defaults_match_legacy_files_and_custom_bindings_roundtrip() {
-        let defaults = Bindings::default();
-        for b in [defaults, parse("MoveUp = Z\nMoveDown = S").unwrap()] {
-            assert_eq!(b.keys["AircraftPitchForward"], ["Shift"]);
-            assert_eq!(b.keys["AircraftPitchBack"], ["Ctrl"]);
-            assert_eq!(b.keys["AircraftGear"], ["G"]);
-            assert_eq!(parse(&format_ini(&b)).unwrap().keys, b.keys);
-        }
-        let custom = parse(
-            "MoveUp = I, Z\nMoveDown = K\nAircraftPitchForward = Num8, LShift\nAircraftPitchForward = P\n\
-             AircraftPitchBack = Num2\nLandingGear = P\naircraft_gear = Mouse5\nHorn = N",
-        ).unwrap();
-        assert_eq!(custom.keys["AircraftPitchForward"], ["Num8", "LShift", "P"]);
-        assert_eq!(custom.keys["AircraftPitchBack"], ["Num2"]);
-        assert_eq!(custom.keys["AircraftGear"], ["Mouse5"]);
-        let saved = format_ini(&validate_and_normalize(custom.clone()).unwrap());
-        assert_eq!(parse(&saved).unwrap(), custom);
-        let partial = parse("AircraftPitchForward = Num8\nAircraftGear = none").unwrap();
-        assert!(partial.keys["AircraftPitchBack"].is_empty());
-        assert!(partial.keys["AircraftGear"].is_empty());
-        assert_eq!(parse(&format_ini(&partial)).unwrap(), partial);
-    }
-
-    #[test]
-    fn legacy_horn_does_not_take_an_existing_key() {
-        for action in ["Y = n", "Y = 0x4e", "A = Shift, N", "Headlights = N"] {
-            let parsed = parse(action).unwrap();
-            assert!(parsed.keys["Horn"].is_empty());
-            let saved = format_ini(&parsed);
-            assert!(saved.contains("Horn = none"));
-            assert_eq!(parse(&saved).unwrap().keys, parsed.keys);
-        }
-        assert_eq!(parse("Y = N\nHorn = P").unwrap().keys["Horn"], ["P"]);
-        assert_eq!(parse("Y = N\nHorn = N").unwrap().keys["Horn"], ["N"]);
-    }
-
-    #[test]
     fn legacy_focus_does_not_take_an_existing_key() {
         // The game reads a file that has actions but no Focus line as
         // Focus = CapsLock only (crates/larp-hle gameinput/mnk.rs
@@ -1245,7 +1190,6 @@ mod tests {
         assert!(parsed.native_actions);
         assert!(parsed.keyboard_driving);
         assert_eq!(parsed.keys["Headlights"], vec!["H"]);
-        assert_eq!(parsed.keys["Horn"], vec!["N"]);
         assert_eq!(parsed.keys["Focus"], vec!["CapsLock", "Mouse4"]);
     }
 

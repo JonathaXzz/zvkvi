@@ -16,7 +16,7 @@ import { renderKeybindsTab } from '../keybinds'
 import { renderLauncherRows } from '../settings-launcher-rows'
 import { renderPresetRow, consoleField, renderConsoleProfileControl } from './presets'
 import type { Section } from './sections'
-import { renderCustomEnv, renderHardwarePresets } from '../../rdna-view'
+import { renderCustomEnv, renderHardwarePresets, renderNeuralModel, renderNeuralReset } from '../../rdna-view'
 
 function renderAppearanceSection(): string {
   const active = detectActivePreset(state.config.theme)
@@ -105,6 +105,8 @@ function fields(keys: string[], filtering = false): string {
     switch (key) {
       case 'graphicsPreset': return renderHardwarePresets()
       case 'customEnv': return renderCustomEnv()
+      case 'neuralModel': return state.definitions.has('neural_rendering') ? renderNeuralModel() : ''
+      case 'neuralReset': return state.definitions.has('neural_style') ? renderNeuralReset() : ''
       case 'preset': return renderPresetRow()
       case 'console': return renderLaunchFieldRow(consoleField, renderConsoleProfileControl())
       case 'experimental': return renderSubviewLink('experimental')

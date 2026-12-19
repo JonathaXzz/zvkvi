@@ -12,6 +12,8 @@ tauri-build = { version = "2", features = [] }
 anyhow = "1"
 # The CPU profile the game sizes its compile workers by (`larp_core::cpu`), shown on Play.
 larp-core = { path = "../../crates/larp-core" }
+# Reads the ABI of the neural rendering library without loading it (`nr.rs`).
+larp-pe = { path = "../../crates/larp-pe" }
 quick-xml = "0.42"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "system-proxy"] }

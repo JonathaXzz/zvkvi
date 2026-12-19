@@ -5,6 +5,7 @@ use serde_json::{json, to_value};
 #[cfg(windows)]
 fn windows_catalog_is_ordered_and_lookup_accepts_only_exact_package_ids() {
     let expected = [
+        ("nr", "nr", "release", ""),
         ("shaders", "shader-replace", "dynamic", ""),
         ("agility", "D3D12", "archive", "D3D12Core.dll LICENSE.txt"),
         ("sdl", "", "archive", "SDL3.dll sdl3-license.txt"),
@@ -51,6 +52,12 @@ fn windows_catalog_is_ordered_and_lookup_accepts_only_exact_package_ids() {
     for (item, (id, folder, policy, names)) in missing.iter().zip(expected) {
         assert_eq!((item.id, item.folder), (id, folder));
         assert_eq!(to_value(item.status).unwrap(), "Missing");
+        if policy == "release" {
+            // This fork's vodka-nr-win64.zip: the library and its extractor.
+            assert_eq!(item.missing, ["vodka_nr.dll", "dlssnr_extract_model.exe"]);
+            assert!(matches!(lookup(id).unwrap().source, Source::RdnaNr));
+            continue;
+        }
         if policy == "dynamic" {
             // Upstream VODKA's newest pack, checked against its synced manifest.
             assert!(!item.missing.is_empty());
@@ -75,7 +82,7 @@ fn windows_catalog_is_ordered_and_lookup_accepts_only_exact_package_ids() {
                 assert!(valid_hash(pin), "{id}");
                 (url, "pinned")
             }
-            Source::LatestOgVodkaShaders => unreachable!("checked above"),
+            Source::LatestOgVodkaShaders | Source::RdnaNr => unreachable!("checked above"),
         };
         assert!(url.starts_with("https://"));
         assert_eq!(source, policy, "{id}");
