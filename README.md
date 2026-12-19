@@ -28,6 +28,8 @@
    powershell -ExecutionPolicy Bypass -File .\play.ps1 -Game 'D:\Games\YourGameFolder'
    ```
 
+   When an update is available, the launcher shows the release notes in its update banner.
+
    The game folder is the one that holds `MicrosoftGame.config` and the executable it names. It is remembered, so later starts need only `.\play.ps1`.
 4. **The first start**
    - It downloads VODKA's replacement shaders from [VODKA's own v0.6.1 release](https://github.com/skuza-oss/vodka/releases/tag/v0.6.1), and Microsoft's Direct3D 12 runtime and AMD FidelityFX from their publishers (`get-runtimes.ps1`, which checks each file against a pinned SHA-256; the launcher does the same on its Runtimes page). This repository and its releases hold no shaders.
@@ -81,13 +83,15 @@ VODKA never checked for an AMD card, so none of the workarounds larp's AMD build
   - at most 8 pipeline workers, and the breakable-glass prepass left out (`LARP_AMD_GLASS_PREPASS=1` makes it).
   Each switch takes `0` or `1`; none changes anything on an NVIDIA card.
 - **View heaps of 1,000,000 views** (`LARP_UNCAPPED_VIEWS=1` for the larger heap). The replacement shaders have that heap's slots built in; with the larger heap on AMD, larp's AMD builds found the world black.
-- **Tools**: `LARP_FRAMETIMES=<file>` writes every time between presents; `LARP_PIPELINE_TRACE`, `LARP_PREPARE_ONLY` and `LARP_PREPARE_SAVE` find a shader the driver's compiler crashes on.
+- **Tools**: `LARP_FRAMETIMES=<file>` writes every time between presents; `LARP_PREPARE_ONLY` and `LARP_PREPARE_SAVE` find a shader the driver's compiler crashes on.
 
 ### Testing indirect lighting dispatches
 
 For GPU hangs around indirect lighting work, set `$env:LARP_GUARD_RT_DISPATCH = '1'` before launch. This routes 21 selected compute programs through the existing GPU argument clamp. It adds a compute pass and can drop invalid or over-budget work. Check the log for `RT lighting dispatch guard recorded` and compare the same save with the variable unset. This diagnostic option is off by default and does not address invalid memory references.
 
 For hangs inside indirect mesh draws (seen on RX 7900 XT), set `$env:LARP_GUARD_MESH_INDIRECT = '1'` before launch. Indirect mesh draws then go through the same clamp: a record over 65,535 groups runs empty and y and z are cut to 1. Check the log for `indirect mesh guard recorded`. Off by default.
+
+Indirect argument and count-buffer ranges are checked against their source buffers before host execution. To disable this check for compatibility, set `$env:LARP_REJECT_INDIRECT_RANGES = '0'` before launch; pointer arithmetic overflow is still rejected.
 
 ## Requirements
 
@@ -107,6 +111,8 @@ For a portable installation, download `vodka-win64.zip` and `SHA256SUMS.txt` fro
 ### GUI launcher
 
 Keep `vodka-launcher.exe` beside `vodka.exe` and open it. Point it to your game folder, install the verified runtimes (including NVIDIA Streamline and built-in **MFG-Unlocker** for RTX 20/30/40 DLSS Frame Generation), customize your theme in **Settings → Game & Paths** (synced live to the in-game `F9` performance HUD, `F10` menu, and Compiling Pipelines banner via `LARP_OVERLAY_THEME`), remap controls in **Settings → Keybinds**, adjust your quick graphics settings on the Play screen, and hit **Play**. Settings auto-save directly to `settings.ini` and the launcher config, and the launcher automatically checks GitHub Releases for SHA-256-verified updates. The launcher uses Microsoft Edge WebView2.
+
+**Settings → Advanced → Custom Environment Variables** includes diagnostic presets with their exact environment values and an explanation beside each button (below it on smaller windows). Click again to remove a preset; the two DRED modes are alternatives. These options are for troubleshooting and can reduce performance or change rendering.
 
 ### Command line
 
@@ -174,6 +180,55 @@ The adaptive queue requires the native swap chain with AMD's proxy, XeSS FG and 
 
 The queue is selected when the swap chain is created. It also owns back-buffer copies in menus and while FG is switched off in-game. Restart with the default pacing mode to restore the original queue.
 
+### Neural Rendering (DLSS 5) on AMD (experimental)
+
+Runs NVIDIA's DLSS 5 neural rendering network on the output of FSR or XeSS, on **RX 7000 and RX 9000** cards. Off by default. The network's D3D12 port is [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD) by mochizuki0323; this fork adds `vodka_nr.dll` around it (`native/nr`).
+
+**No model is shipped.** The weights are NVIDIA's: you make them from an `nvngx_dlssnr.dll` of your own, version 310.9.16 or 310.8.0.
+
+1. Download `vodka-nr-win64.zip` from the [release page](https://github.com/VGLALALA/vodka-rdna/releases) (1.4.2-pre.4 or later; the launcher's updater does not fetch it) and extract it beside `vodka.exe`, so that there is `nr\vodka_nr.dll`.
+2. In that folder, run:
+
+   ```powershell
+   .\nr\dlssnr_extract_model.exe 'D:\path\to\nvngx_dlssnr.dll' .\nr\dlssnr-amd
+   ```
+3. Set **Upscaler** to FSR or XeSS and turn on **Neural Rendering (DLSS 5)**, in the launcher or the F10 menu. The menu's status line says what it costs, or what is missing.
+
+| Setting (`settings.ini`) | Variable | Values |
+| --- | --- | --- |
+| `neural_rendering` | `LARP_NEURAL_RENDERING` | `off` (default), `on` |
+| `neural_rendering_scale` | `LARP_NEURAL_RENDERING_SCALE` | `100%`, `75%`, `50%`: the network's resolution |
+| `neural_reuse` | `LARP_NEURAL_REUSE` | `off`, `1`, `2`, `3`: frames rebuilt after each one the network runs on |
+
+`LARP_NR_PATH` names another folder than `nr`. Turning it off gives its card memory back. What the network cannot run on stays as the upscaler made it.
+
+**What it costs**, as GPU time a frame outside the game (RX 7900 XTX, 1920×1080, `nr_bench.exe`, 2026-12-18; the method and 1440p/4K are in [native/nr/BENCH.md](native/nr/BENCH.md)):
+
+| Network | Mean | Card memory |
+| --- | ---: | ---: |
+| 100% | 9.4 ms | 826 MB |
+| 75% | 5.6 ms | 649 MB |
+| 50% | 3.3 ms | 489 MB |
+| 100%, 1 reused frame | 5.7 ms | 1461 MB |
+| 100%, 3 reused frames | 3.3 ms | 1461 MB |
+
+Start with **75%**. Frame reuse trades card memory for frames per second too, but its frames are uneven (about 10 ms, then 1 ms) and fast motion looks worse.
+
+**In the game**, at 1920×1080 native with FSR on an RX 7900 XTX, one run each over remote desktop, so a first impression and no more (2026-12-18):
+
+| Network | Average FPS |
+| --- | ---: |
+| Off | 52 |
+| 100% | 35 |
+| 100%, 1 reused frame | 41 |
+| 100%, 3 reused frames | 46 |
+
+**Colours:** an earlier note here said frame reuse made the picture bluer. That came from comparing separate runs whose camera pointed elsewhere. On one fixed picture, reuse changes the average colour by about 1% at most, and switching it during one run in the game showed no shift either (2026-12-18).
+
+**With XeSS:** one 90-second run at 1920×1080 native, 100%, averaged 37 FPS with no errors.
+
+**Not tested yet:** frame generation with the network, upscaling from a lower resolution with it, frame reuse after XeSS, other scenes, and any card but the RX 7900 XTX.
+
 ### PC Setup
 
 The launcher's **PC Setup** page (opened once on first start) checks the usual causes of crashes and low frame rates: pagefile, NVIDIA shader cache profile, which GPU runs `vodka.exe` on PCs with two GPUs, hardware-accelerated GPU scheduling, driver version, game files, controller remappers, overlays, RAM and disk space, plus settings for your card's VRAM. **Apply all recommended** fixes them in one go (pagefile and GPU scheduling ask for administrator approval and a restart). Coming from LarpCity? The same page finds your LarpCity saves and imports them, backing up VODKA's own saves first.
@@ -188,6 +243,8 @@ Turn on **Ultrawide** in the launcher's Graphics page (or set `LARP_ULTRAWIDE=1`
 
 **16:10 monitors:** pick a 16:10 size in the launcher's Resolution list (3840x2400, 2560x1600, 1920x1200, 1680x1050 or 1280x800), or set `LARP_RESOLUTION` to one. The title's own mode list is 16:9 only, so these sizes start VI-Ultrawide's resolution, aspect and UI patches at the size you picked, with or without the Ultrawide toggle. `uw-options.ini` is not used with a 16:10 Resolution; VODKA sizes the back buffers and memory pools for the 16:10 output itself. Going back to a 16:9 size or Auto later is fine: a 16:10 size the game saved is put back to the 16:9 size inside it when the patches are not on.
 
+The built-in port includes VI-Ultrawide **v0.1.11**. With Ultrawide on, `safezone_min_x` defaults to **0.5**, including in older files where it is missing or blank, so **Display → Safe Zone** can bring the HUD toward a centered 16:9 area on a 32:9 screen. This is VODKA-RDNA's default, not upstream's: set `safezone_min_x = 0.93` to retain the game's horizontal floor. Explicit values are preserved. `safezone_min_y` stays at the game's floor unless set; both options accept 0.1–0.93. Restart the game after editing the options.
+
 ### Native PC Keyboard & Mouse Controls
 
 VODKA ships with native 1:1 raw mouse aiming, context-aware per-seat driving/boat/aircraft controls, surgical native RAGE actions (`H` headlights, `G` quick throw/detonate, `X` swap camera shoulder, `Ctrl` underwater dive, `RMB` drive-by aim without braking, scroll-wheel weapon switching, 0 ms minigame right-stick detection), PC keyboard key-cap / PlayStation button prompts, and a live in-game **`F10 → Controls`** editor (ported from `CNF-Mouse-Keyboard`, `Night6767/NativeKeyboardandMouse`, `Darner`, and `larpcity/larp`, GPL-3.0-or-later).
@@ -195,6 +252,8 @@ VODKA ships with native 1:1 raw mouse aiming, context-aware per-seat driving/boa
 > **In-game preset:** Set the game's in-game controller scheme (**Pause → Settings → Controls**) to **`Classic`** (the game's stock default on fresh saves) so `Shift` = Sprint, `Ctrl` = Crouch, `Space` = Jump/Handbrake, `R` = Reload, `Q` = Cover, and PC key-cap prompts match out of the box.
 
 - **Live hotkeys:** `F5` Force On-Foot toggle · `F6` cursor lock/unlock · `F7` First-Person View · `F8` cycle vehicle camera auto-center (`auto` 1.5 s / `off` / `on`) · `[` / `]` live AimSensitivity · `F9` performance HUD · `F10` settings & live Controls · `Alt+Enter` borderless fullscreen toggle.
+
+On game build 1.0.2.1, the camera menu also has a first-person prompt. Set `LARP_NO_FIRST_PERSON_PROMPT=1` before launch to disable the native prompt hooks and use the original F7 and F10 first-person controls instead.
 
 ### Deferring upscaler changes
 
@@ -262,15 +321,21 @@ In addition to Sprints 1–8 (which cut D3D12 command-list submissions from **15
 
 ### Offline shader prewarming
 
-To pre-translate shaders into the active `LARP_CACHE_DIR\shaders` cache before launching (also integrated into the GUI launcher):
+To prepare shaders and recorded game pipelines before launching (also used by **Prepare Shaders** and automatic first-start preparation in the GUI launcher):
 
 ```powershell
 .\vodka.exe prepare-shaders 'F:\Games\Xbox Series Title' --pipelines
 ```
 
+Pipeline replay runs alongside shader preparation with a shared worker limit. Lazy mode prepares the recorded startup compute and previously used graphics pipelines; full mode prepares the full list. Replay needs a recorded pipeline list from a previous game run or the release and the game's settings. If either is unavailable, shader preparation continues and reports that pipelines were not prepared. Keep the same executable, GPU, driver, settings and cache for play. The game may still load cached pipelines at startup and compile new ones during play.
+
+If the list or settings are missing, play once to record them, then run **Prepare Shaders** again. Automatic preparation runs only on a first start or when the release ships a new pipeline list, so an unavailable replay never blocks or repeats on Play. Set `LARP_PREPARE_PIPELINES=0` to skip pipeline replay and keep shader translation.
+
 ## Diagnosing long frames
 
 Keep the shader cache when updating. The first launch can take longer while VODKA refreshes the pipeline manifest. It loads previously used pipelines and shadow casters while there is enough free RAM and Windows commit space.
+
+Launcher updates keep compatible shader and pipeline entries and merge newly shipped pipeline lists. To restore clear-on-update behavior, set `LARP_CLEAR_SHADER_CACHE_ON_UPDATE=1` in the launcher's environment before updating; only the cache's `shaders/` and `pipelines/` directories are cleared.
 
 The log reports frame intervals of 65 ms or more after startup. Search for `hitch: frame interval` and `DLSS frame generation: paused`. Times are in milliseconds. The preparation, wait and presentation counters can overlap, so adding them can overstate the delay.
 
@@ -306,12 +371,15 @@ The script builds `vodka.exe` with `-C target-cpu=x86-64-v3` and `vodka-znver5.e
 
 For a launcher build, install Node.js, pnpm, and WebView2. In `launcher\`, run `pnpm install` and `pnpm tauri build`. The packager bundles the launcher as `vodka-launcher.exe` when available.
 
+For releases, build from the intended release commit with `.\scripts\build-release.ps1` without `-SkipBuild`, then open `vodka-launcher.exe` from the generated package and check that the navigation wordmark and Windows window title say VODKA-RDNA. Publish the verified package and its matching `SHA256SUMS.txt` through the usual release process. Merging a branding change alone does not update an installed launcher; users receive it after a release containing it is installed or offered by the updater.
+
 ## License and credits
 
 vodka-rdna is licensed under **GPL-3.0-or-later**, as VODKA is. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
 
 - **VODKA**, by skuza and contributors, is what this fork is: everything here but the AMD changes above is theirs. [skuza-oss/vodka](https://github.com/skuza-oss/vodka).
 - **larpcity/larp**'s AMD builds and **iceboerg00/larp-amd** provided the AMD workarounds ported here. [larpcity/larp](https://github.com/larpcity/larp).
+- **DLSSNR-AMD**, by mochizuki0323 (MIT), is the neural rendering network on AMD cards that `vodka_nr.dll` is built from; its RDNA 3 kernels build on **mauri870**'s DLSSNR-RDNA3 and **TheAutomatic**'s work, and its HDR handling is **RenoDX**'s (MIT). [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD).
 - **VIctory**, by Marvisak and contributors, provides the original Xbox Series compatibility layer. [VIctory](https://github.com/Marvisak/VIctory).
 - **XCL**, by ivall and contributors, served as a reference for title behavior. The resulting fixes were written in VIctory's code. [XCL](https://github.com/ivall/xcl).
 - **Darner**, by TrustNo1 and contributors, provided mouse and keyboard bindings, 1:1 mouse look, map and menu hooks, and post-processing shader/hook strips (`depth_of_field`, `vignette`, `aim_vignette`, `dark_edges`, originally by way of VIda and ZiZc3's VI-Patch) ported from `v2026.12.04.01`. Darner also provided the benchmark baseline.

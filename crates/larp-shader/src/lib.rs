@@ -54,6 +54,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/bitcode.rs"),
         include_str!("emit/bitcode/opt.rs"),
         include_str!("emit/bitcode/pairs.rs"),
+        include_str!("emit/bitcode/tails.rs"),
         include_str!("emit/by_hash.rs"),
         include_str!("emit/container.rs"),
         include_str!("emit/counted.rs"),
@@ -107,7 +108,9 @@ pub const SWITCHES: &[&str] = &[
     "LARP_HEAP_NONUNIFORM",
     "LARP_INTERP_HIGH_HALF",
     "LARP_JOIN_EDGES",
+    "LARP_LOOP_EXIT",
     "LARP_LOOP_REPORT",
+    "LARP_LOOP_TAILS",
     "LARP_MESH_EDGE_FLAGS",
     "LARP_MESH_EXACT",
     "LARP_NO_LIVE_QUADS",
@@ -115,4 +118,5 @@ pub const SWITCHES: &[&str] = &[
     "LARP_SHADER_LOOP_LIMIT",
     "LARP_SHADER_OPT",
     "LARP_TEST_NO_SITES",
+    "LARP_UNIFORM_FIRST_LANE",
 ];

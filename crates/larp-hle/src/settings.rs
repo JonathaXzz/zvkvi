@@ -136,8 +136,15 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+static SWAP_FACE_BUTTONS: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn swap_face_buttons() -> bool {
+    SWAP_FACE_BUTTONS.load(Ordering::Relaxed)
+}
+
 /// A change waits for the manager's update: the one thing the update's
 /// hook reads while none does.
+
 static QUEUED: AtomicBool = AtomicBool::new(false);
 
 /// Motion blur under frame generation: the title's blur is as long as one of
@@ -321,7 +328,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             }
         }
         // One of the option's own values, by its text.
-        Target::Reflex | Target::AntiLag => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::Reflex | Target::AntiLag | Target::NeuralRenderingScale | Target::NeuralReuse => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         Target::FrameWarp => larp_gpu::framewarp::Mode::parse(&text).map(|m| f64::from(m as u8)),
         // The same, or the variable's numbers: 0 none, 1 or 2 one picture
         // to each frame, 3 two, 4 three.
@@ -336,13 +343,13 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::OutputSize { .. } => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
         // option's own values.
-        Target::TextureDetail | Target::FirstPerson => match text.trim() {
+        Target::TextureDetail | Target::SwapFaceButtons | Target::FirstPerson => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::RayReconstruction | Target::ScreenEffect(_) | Target::Hdr => {
+        Target::RayReconstruction | Target::NeuralRendering | Target::ScreenEffect(_) | Target::Hdr => {
             match text.trim().to_ascii_lowercase().as_str() {
                 "0" | "off" | "false" | "no" => Some(0.0),
                 "1" | "on" | "true" | "yes" => Some(1.0),
@@ -391,8 +398,12 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Sharpener => larp_gpu::sharpen::ask_mode(value.unwrap_or(0.0) as u32),
         Target::FsrVersion => larp_gpu::fsr::ask_version(value.map(|v| if v >= 4.0 { 4 } else { 3 })),
         Target::RayReconstruction => larp_gpu::rr::ask(value.map(|v| v != 0.0)),
+        Target::NeuralRendering => larp_gpu::nr::ask(value.is_some_and(|v| v != 0.0)),
+        Target::NeuralRenderingScale => larp_gpu::nr::ask_scale(value.unwrap_or(1.0)),
+        Target::NeuralReuse => larp_gpu::nr::ask_reuse(value.unwrap_or(0.0) as u32),
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
+        Target::SwapFaceButtons => SWAP_FACE_BUTTONS.store(value == Some(1.0), Ordering::Relaxed),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         // Read once, at the first translation; the aim vignette by `apps/larp` through
         // [`screen_effect_kept`].
@@ -427,13 +438,15 @@ fn ours_status(target: Target) -> String {
         Target::Sharpening | Target::Sharpener => larp_gpu::sharpen::status(),
         Target::FsrVersion => larp_gpu::fsr::version_status(),
         Target::RayReconstruction => larp_gpu::rr::status(),
+        Target::NeuralRendering | Target::NeuralRenderingScale | Target::NeuralReuse => larp_gpu::nr::status(),
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::DisplayMode => larp_gpu::display_mode_status(),
         Target::Hdr => larp_gpu::hdr::status(),
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
-        Target::FirstPerson
+        Target::SwapFaceButtons
+        | Target::FirstPerson
         | Target::ScreenEffect(_)
         | Target::DrawScale
         | Target::Field { .. }
@@ -446,6 +459,70 @@ fn save(path: &Path, text: &str) -> std::io::Result<()> {
     let new = path.with_extension("ini.new");
     std::fs::write(&new, text)?;
     std::fs::rename(&new, path)
+}
+
+/// Reads only the shader-affecting settings, without creating or changing files,
+/// menu state, or display/upscaler configuration. Missing files use gameplay's
+/// defaults and the same environment precedence; malformed files remain errors.
+/// Returns whether an existing settings file was read.
+pub fn prepare_shaders(path: Option<&std::path::Path>) -> std::io::Result<bool> {
+    let (text, found) = preparation_text(path)?;
+    let file = file::File::parse(&text);
+    let opts = read_options(&file, true, env).map_err(std::io::Error::other)?;
+    for o in opts {
+        if matches!(o.def.target, Target::ScreenEffect(_)) {
+            ours(o.def.target, o.written());
+        }
+    }
+    Ok(found)
+}
+
+fn preparation_text(path: Option<&std::path::Path>) -> std::io::Result<(String, bool)> {
+    match path.map(std::fs::read_to_string).transpose() {
+        Ok(Some(text)) => Ok((text, true)),
+        Ok(None) => Ok((file::default_text(), false)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((file::default_text(), false)),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_options(
+    file: &file::File,
+    strict: bool,
+    environment: impl Fn(&Setting) -> Option<(String, f64)>,
+) -> Result<Vec<Opt>, String> {
+    let mut opts: Vec<Opt> = SETTINGS.iter().map(|def| Opt {
+        def, wanted: None, running: None, queued: None, title: None, env: environment(def),
+    }).collect();
+    for line in file.strays() {
+        if strict {
+            return Err(format!("settings line {line}: not a `key = value` line"));
+        }
+        tracing::warn!("settings line {line}: not a `key = value` line, ignored");
+    }
+    for e in file.entries() {
+        let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
+            tracing::warn!("settings line {}: unknown key `{}`, ignored", e.line, e.key);
+            continue;
+        };
+        if o.def.at_launch() {
+            if !e.value.eq_ignore_ascii_case("default") {
+                tracing::warn!("settings line {}: {} is given at launch ({}), not in this file; ignored",
+                    e.line, e.key, o.def.env.unwrap_or_default());
+            }
+            continue;
+        }
+        match parse(o.def, e.value) {
+            Some(pick) => o.wanted = pick,
+            None if strict => return Err(format!("settings line {}: `{}` is not a value of {}", e.line, e.value, e.key)),
+            None => tracing::warn!("settings line {}: `{}` is not a value of {} ({}), ignored",
+                e.line, e.value, e.key, file::values(o.def)),
+        }
+    }
+    for o in &mut opts {
+        o.running = o.wanted;
+    }
+    Ok(opts)
 }
 
 /// Reads the settings file at `path`, writing it with its defaults first
@@ -479,60 +556,8 @@ pub fn load(path: PathBuf) {
         }
     };
     let file = file::File::parse(&text);
-    let mut opts: Vec<Opt> = SETTINGS
-        .iter()
-        .map(|def| Opt {
-            def,
-            wanted: None,
-            running: None,
-            queued: None,
-            title: None,
-            env: env(def),
-        })
-        .collect();
-    for line in file.strays() {
-        tracing::warn!(
-            "settings: {} line {line}: not a `key = value` line, ignored",
-            path.display()
-        );
-    }
-    for e in file.entries() {
-        let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
-            tracing::warn!(
-                "settings: {} line {}: unknown key `{}`, ignored",
-                path.display(),
-                e.line,
-                e.key
-            );
-            continue;
-        };
-        if o.def.at_launch() {
-            // Not read from the file; `default` there asks for nothing.
-            if !e.value.eq_ignore_ascii_case("default") {
-                tracing::warn!(
-                    "settings: {} line {}: {} is given at the launch ({}), not in this file; ignored",
-                    path.display(),
-                    e.line,
-                    e.key,
-                    o.def.env.unwrap_or_default()
-                );
-            }
-            continue;
-        }
-        match parse(o.def, e.value) {
-            Some(pick) => o.wanted = pick,
-            None => tracing::warn!(
-                "settings: {} line {}: `{}` is not a value of {} ({}), ignored",
-                path.display(),
-                e.line,
-                e.value,
-                e.key,
-                file::values(o.def)
-            ),
-        }
-    }
+    let mut opts = read_options(&file, false, env).expect("non-strict settings parsing");
     for o in &mut opts {
-        o.running = o.wanted;
         o.sync_fps_cap();
         ours(o.def.target, o.written());
     }
@@ -778,9 +803,13 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Sharpener
             | Target::FsrVersion
             | Target::RayReconstruction
+            | Target::NeuralRendering
+            | Target::NeuralRenderingScale
+            | Target::NeuralReuse
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::SwapFaceButtons
             | Target::FirstPerson
             | Target::ScreenEffect(_)
             | Target::DisplayMode
@@ -816,9 +845,13 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Sharpener
             | Target::FsrVersion
             | Target::RayReconstruction
+            | Target::NeuralRendering
+            | Target::NeuralRenderingScale
+            | Target::NeuralReuse
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::SwapFaceButtons
             | Target::FirstPerson
             | Target::ScreenEffect(_)
             | Target::DisplayMode
@@ -1288,6 +1321,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn offline_shader_settings_missing_file_uses_defaults_without_writing() {
+        let root = PathBuf::from("target").join(format!("offline-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("settings.ini");
+        let (text, found) = preparation_text(Some(&path)).unwrap();
+        assert!(!found);
+        assert!(!path.exists());
+        let file = file::File::parse(&text);
+        let opts = read_options(&file, true, |_| None).unwrap();
+        assert!(opts.iter().filter(|o| matches!(o.def.target, Target::ScreenEffect(_)))
+            .all(|o| o.written().is_none_or(|v| v >= 0.5)));
+        assert!(preparation_text(Some(&root)).is_err(), "non-files must not silently use defaults");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn offline_shader_settings_share_gameplay_file_and_environment_precedence() {
+        let file = file::File::parse("depth_of_field = off\nvignette = off\n");
+        let environment = |def: &Setting| {
+            (def.key == "depth_of_field").then(|| ("1".to_owned(), 1.0))
+        };
+        let offline = read_options(&file, true, environment).unwrap();
+        let gameplay = read_options(&file, false, environment).unwrap();
+        let effects = |opts: &[Opt]| opts.iter()
+            .filter(|o| matches!(o.def.target, Target::ScreenEffect(_)))
+            .map(|o| (o.def.key, o.written())).collect::<Vec<_>>();
+        assert_eq!(effects(&offline), effects(&gameplay));
+        assert_eq!(offline.iter().find(|o| o.def.key == "depth_of_field").unwrap().written(), Some(1.0));
+        assert_eq!(offline.iter().find(|o| o.def.key == "vignette").unwrap().written(), Some(0.0));
+        assert!(read_options(&file::File::parse("vignette = broken"), true, |_| None).is_err());
+        assert!(read_options(&file::File::parse("not settings"), true, |_| None).is_err());
+    }
+
+    #[test]
     fn motion_blur_is_one_shown_picture_long_under_frame_generation() {
         assert_eq!(scaled_blur(1.0, 1), 1.0);
         assert_eq!(scaled_blur(1.0, 2), 0.5);
@@ -1409,6 +1476,15 @@ mod tests {
         assert_eq!(listed_within(1680, 1050), (1664, 936));
         assert_eq!(listed_within(1280, 800), (1280, 720));
         assert_eq!(listed_within(800, 600), (1280, 720));
+    }
+
+    #[test]
+    fn neural_rendering_goes_to_the_layer_and_back_off() {
+        ours(Target::NeuralRendering, Some(1.0));
+        assert!(larp_gpu::nr::asked());
+        ours(Target::NeuralRendering, None);
+        assert!(!larp_gpu::nr::asked());
+        assert_eq!(ours_status(Target::NeuralRendering), "");
     }
 
     #[test]

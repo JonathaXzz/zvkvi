@@ -431,10 +431,6 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if let Some(workers) = config.launch.pipeline_workers {
         child.env("LARP_PIPELINE_WORKERS", workers.to_string());
     }
-    if kind == Kind::Shaders {
-        return Ok(child);
-    }
-
     // A bindings.ini path kept in the config whose file is gone (a fresh install over the same
     // folder, or the file deleted) gets the default bindings written back, or else the
     // automatic location below, rather than refusing to start (#66). A path that names an
@@ -446,7 +442,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             .bindings
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("ini"));
-        if is_ini && !paths.bindings.exists() {
+        if is_ini && !paths.bindings.exists() && kind == Kind::Play {
             match crate::bindings::save(&paths.bindings, crate::bindings::Bindings::default()) {
                 Ok(_) => eprintln!(
                     "bindings.ini was missing at {}: wrote the default bindings there",
@@ -461,12 +457,23 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         if paths.bindings.exists() {
             config::validate_path("bindings", &paths.bindings)?;
             Some(paths.bindings.clone())
+        } else if is_ini && kind == Kind::Shaders {
+            Some(paths.bindings.clone())
         } else {
             None
         }
     };
-    let data = config::data_dir(&paths.data_dir)?;
-    child.env("LARP_DATA_DIR", data);
+    // Preparing shaders only reads the saved settings: an unusable data folder
+    // must not stop it (it then prepares without them), though it stops Play.
+    match config::data_dir(&paths.data_dir) {
+        Ok(data) => {
+            child.env("LARP_DATA_DIR", data);
+        }
+        Err(error) if kind == Kind::Shaders => {
+            eprintln!("data folder unavailable, preparing without saved settings: {error:#}");
+        }
+        Err(error) => return Err(error),
+    }
     let dlss_dir = resolve_runtime_dir(root, &paths.game_dir, "dlss", "nvngx_dlss.dll")
         .unwrap_or_else(|| root.join("dlss"));
     let fsr_dir = resolve_runtime_dir(
@@ -492,7 +499,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         Some(configured)
     } else {
         let candidate = paths.game_dir.join("bindings.ini");
-        if candidate.is_file() {
+        if candidate.is_file() || kind == Kind::Shaders {
             Some(candidate)
         } else if crate::bindings::save(&candidate, crate::bindings::Bindings::default()).is_ok() {
             Some(candidate)
@@ -541,15 +548,25 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if let Some(mult) = xess_fg_mult {
         child.env("LARP_XESS_FG", mult);
     } else if let Some(mfg) =
-        resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?
+        match resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some()) {
+            Ok(mfg) => mfg,
+            // A stale unlocker path stops Play, not shader preparation.
+            Err(error) if kind == Kind::Shaders => {
+                eprintln!("MFG unlocker ignored while preparing shaders: {error:#}");
+                None
+            }
+            Err(error) => return Err(error),
+        }
     {
         child.env("LARP_MFG_UNLOCKER", mfg);
         // VODKA already configures the unlocker: keep its first-launch menu closed.
-        let ini = root.join(MFG_UI_INI);
-        let text = fs::read_to_string(&ini).unwrap_or_default();
-        if let Some(seen) = mfg_menu_marked_seen(&text) {
-            if let Err(error) = fs::write(&ini, seen) {
-                eprintln!("could not write {}: {error}", ini.display());
+        if kind == Kind::Play {
+            let ini = root.join(MFG_UI_INI);
+            let text = fs::read_to_string(&ini).unwrap_or_default();
+            if let Some(seen) = mfg_menu_marked_seen(&text) {
+                if let Err(error) = fs::write(&ini, seen) {
+                    eprintln!("could not write {}: {error}", ini.display());
+                }
             }
         }
     }
@@ -651,6 +668,23 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         }
     }
 
+    if launch.skip_intro {
+        child.env("LARP_SKIP_INTRO", "1");
+    }
+    // RX 9000 (RDNA 4): the memory tuning on by default (`hardware::RDNA4_MEMORY_ENV`).
+    // A value in the player's own environment is left as it is, and the
+    // custom environment variables below come after, so either wins.
+    if crate::hardware::detect().rdna4 {
+        for (key, value) in rdna4_defaults(|key| std::env::var_os(key).is_some()) {
+            child.env(key, value);
+        }
+    }
+    for (key, value) in &launch.custom_env {
+        child.env(key, value);
+    }
+    if kind == Kind::Shaders {
+        return Ok(child);
+    }
     child
         .arg("run")
         .arg(config::title_exe(&paths.game_dir).with_context(|| {
@@ -670,19 +704,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if launch.skip_intro {
         // -skipToIIS passes the startup logos; LARP_SKIP_INTRO also skips the
         // intro movie (MiniXS's Bink skipper, GPL-3.0).
-        child.env("LARP_SKIP_INTRO", "1");
         child.arg("-skipToIIS");
-    }
-    // RX 9000 (RDNA 4): the memory tuning on by default (`hardware::RDNA4_MEMORY_ENV`).
-    // A value in the player's own environment is left as it is, and the
-    // custom environment variables below come after, so either wins.
-    if crate::hardware::detect().rdna4 {
-        for (key, value) in rdna4_defaults(|key| std::env::var_os(key).is_some()) {
-            child.env(key, value);
-        }
-    }
-    for (key, value) in &launch.custom_env {
-        child.env(key, value);
     }
     Ok(child)
 }
@@ -715,6 +737,28 @@ fn progress(text: &str) -> Option<(u64, u64)> {
     None
 }
 
+fn pipeline_unavailable(text: &str) -> Option<String> {
+    let reason = text.trim().strip_prefix("PIPELINE_UNAVAILABLE ")?;
+    Some(match reason {
+        "missing-list" => "no recorded pipeline list is available".into(),
+        "missing-settings" => "game settings are not available".into(),
+        "missing-containers" => "some recorded pipelines refer to missing shader containers".into(),
+        "process-specific-samplers" => "some pipeline samplers cannot be reused between launches".into(),
+        "no-eligible-pipelines" => "no recorded pipelines were eligible for preparation".into(),
+        _ => format!("recorded pipeline preparation is unavailable ({reason})"),
+    })
+}
+
+fn pipeline_complete(text: &str) -> bool {
+    let Some(count) = text.trim().strip_prefix("PIPELINE_COMPLETE ") else {
+        return false;
+    };
+    let Some((done, total)) = count.split_once('/') else {
+        return false;
+    };
+    matches!((done.parse::<u64>(), total.parse::<u64>()), (Ok(done), Ok(total)) if total > 0 && done == total)
+}
+
 fn read_lines(stream: impl Read, source: &'static str, output: mpsc::Sender<Line>) {
     let mut reader = BufReader::new(stream);
     let mut bytes = Vec::new();
@@ -745,6 +789,8 @@ struct RunReport {
     exit: ExitStatus,
     unknown_prepare: bool,
     compatibility_mode: bool,
+    pipeline_unavailable: Option<String>,
+    pipeline_complete: bool,
     /// The first Rust panic VODKA printed (`panicked at <file>:<line>`), if any.
     panic: Option<String>,
     /// VODKA's own crash report lines (`larp: unhandled exception …` and the
@@ -850,7 +896,6 @@ impl Runner {
         let root = runtime_dir(&config.paths.larp_exe)?;
         let mut first = prepare_command(&config, &root, kind)?;
         let safe_marker = base.join(SAFE_START_MARKER);
-        let recompile_marker = base.join(UPDATE_RECOMPILE_MARKER);
         let safe_start = kind == Kind::Play && take_safe_start(&safe_marker);
         if safe_start {
             apply_safe_start(&mut first);
@@ -924,6 +969,9 @@ impl Runner {
                 // (the program prepare_command starts: the Zen 5 build when it runs here)
                 crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized).display()
             ));
+            if let Some(why) = crate::cpu::zen5_fallback(&config.paths.larp_exe, config.launch.cpu_optimized) {
+                output.note(why);
+            }
             if config.launch.diagnostic_mode {
                 output.note("Diagnostic Mode ON: LARP_LOG=info,larp=debug, LARP_D3D12_DRED=1, LARP_D3D12_DEBUG=1, LARP_STALL_S=10, RUST_BACKTRACE=full, minidumps enabled (expect lower FPS).");
             }
@@ -951,13 +999,10 @@ impl Runner {
             if safe_start {
                 output.note("Safe start runs once with frame generation and Anti-Lag off. GPU crash diagnostics use automatic breadcrumbs and page faults unless overridden. Your saved settings are unchanged.");
             }
-            let result = runner.run(first, &config, &root, &recompile_marker, &mut output);
+            let result = runner.run(first, &config, &root, &mut output);
             let mut safe_next = false;
             if !runner.active.lock().unwrap().cancelled {
                 if let Ok(report) = &result {
-                    if kind == Kind::Shaders && report.exit.success() && recompile_marker.is_file() {
-                        let _ = fs::remove_file(&recompile_marker);
-                    }
                     if kind == Kind::Play
                         && !report.exit.success()
                         && report.panic.is_none()
@@ -983,10 +1028,16 @@ impl Runner {
                 }
             } else {
                 match result {
-                    Ok(report) if report.exit.success() && report.compatibility_mode => {
-                        "Shader translation finished in compatibility mode".into()
-                    }
-                    Ok(report) if report.exit.success() => format!("{} finished", kind.label()),
+                    Ok(report) if report.exit.success() => match report.pipeline_unavailable {
+                        Some(reason) => format!("Shaders prepared; pipelines not prepared: {reason}. Run Prepare Shaders again when this is resolved."),
+                        None if report.compatibility_mode => {
+                            "Shader translation finished in compatibility mode".into()
+                        }
+                        None if kind == Kind::Shaders && !report.pipeline_complete => {
+                            "Shaders prepared; recorded pipeline preparation was not confirmed".into()
+                        }
+                        None => format!("{} finished", kind.label()),
+                    },
                     Ok(report) if kind == Kind::Profile && report.exit.code() == Some(3) => {
                         "NVIDIA shader profile needs no changes".into()
                     }
@@ -1037,7 +1088,6 @@ impl Runner {
         mut first: Command,
         config: &Config,
         root: &Path,
-        recompile_marker: &Path,
         output: &mut Output,
     ) -> Result<RunReport> {
         let kind = output.status.kind;
@@ -1047,15 +1097,8 @@ impl Runner {
                 ensure!(!self.active.lock().unwrap().cancelled, "Operation canceled");
                 warn_foreign_shaders(config, root, output);
                 ensure_nvprofile(&crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized), root, output);
-                let update_recompile = recompile_marker.is_file();
-                if update_recompile || first_start_prepare(root, &config.paths.cache_dir) {
-                    self.prepare_before_play(
-                        config,
-                        root,
-                        recompile_marker,
-                        update_recompile,
-                        output,
-                    )?;
+                if first_start_prepare(root, &config.paths.cache_dir) {
+                    self.prepare_before_play(config, root, output)?;
                 }
             }
             Kind::Shaders => {
@@ -1110,29 +1153,12 @@ impl Runner {
         Ok(report)
     }
 
-    /// Prepares shaders and pipelines before Play: either on a fresh install /
-    /// newly shipped pipeline list, or when forced after a launcher update
-    /// (`update_recompile`). After an update, preparation must succeed before
-    /// launching the game so stale shaders/pipelines are never used; on a normal
-    /// first start, a failed preparation only leaves the start slower. A cancel
-    /// always stops Play.
-    fn prepare_before_play(
-        &self,
-        config: &Config,
-        root: &Path,
-        recompile_marker: &Path,
-        update_recompile: bool,
-        output: &mut Output,
-    ) -> Result<()> {
-        if update_recompile {
-            output.note("Update installed: recompiling shaders and pipelines before play");
-            output.status.kind = Kind::Shaders;
-            output.message("Update installed: recompiling shaders and pipelines");
-        } else {
-            output.note("First start: preparing shaders from your game files (once; later starts skip this)");
-            output.status.kind = Kind::Shaders;
-            output.message("First start: preparing shaders");
-        }
+    /// A failed first preparation leaves the game to compile on demand.
+    /// Cancellation still stops Play.
+    fn prepare_before_play(&self, config: &Config, root: &Path, output: &mut Output) -> Result<()> {
+        output.note("First start: preparing shaders from your game files (once; later starts skip this)");
+        output.status.kind = Kind::Shaders;
+        output.message("First start: preparing shaders");
         let mut prepare = prepare_command(config, root, Kind::Shaders)?;
         prepare
             .arg("prepare-shaders")
@@ -1148,23 +1174,13 @@ impl Runner {
         ensure!(!self.active.lock().unwrap().cancelled, "Operation canceled");
         match report {
             Ok(report) if report.exit.success() => {
-                if update_recompile {
-                    let _ = fs::remove_file(recompile_marker);
-                    output.note("Update installed: shaders and pipelines recompiled");
+                if let Some(reason) = &report.pipeline_unavailable {
+                    output.note(format!("First start: shaders prepared; pipelines not prepared: {reason}. Run Prepare Shaders again when this is resolved."));
+                } else if !report.pipeline_complete {
+                    output.note("First start: shaders prepared; recorded pipeline preparation was not confirmed");
                 } else {
                     output.note("First start: shaders prepared");
                 }
-            }
-            Ok(report) if update_recompile => {
-                let reason = diagnose_exit(Kind::Shaders, &report, root, &config.paths.data_dir);
-                anyhow::bail!(
-                    "Shader and pipeline recompilation after update failed: {reason}"
-                );
-            }
-            Err(error) if update_recompile => {
-                anyhow::bail!(
-                    "Shader and pipeline recompilation after update failed ({error:#}). Click Play or Prepare Shaders again to retry."
-                );
             }
             Ok(_) => output.note("First start: shader preparation failed; the game compiles its pipelines itself"),
             Err(error) => output.note(format!(
@@ -1200,6 +1216,8 @@ impl Runner {
         thread::spawn(move || read_lines(stdout, "stdout", send));
         thread::spawn(move || read_lines(stderr, "stderr", error_send));
         let mut unknown_prepare = false;
+        let mut unavailable: Option<String> = None;
+        let mut pipelines_complete = false;
         let mut panic: Option<String> = None;
         let mut fault: Vec<String> = Vec::new();
         let mut exit = None;
@@ -1240,6 +1258,19 @@ impl Runner {
                         || lower.contains("unknown command")
                         || lower.contains("unexpected argument")
                         || lower.contains("unknown subcommand"));
+                if output.status.kind == Kind::Shaders
+                    && let Some(reason) = pipeline_unavailable(&line.text)
+                {
+                    if let Some(existing) = &mut unavailable {
+                        existing.push_str("; ");
+                        existing.push_str(&reason);
+                    } else {
+                        unavailable = Some(reason);
+                    }
+                }
+                if output.status.kind == Kind::Shaders && pipeline_complete(&line.text) {
+                    pipelines_complete = true;
+                }
                 if output.status.kind == Kind::Shaders {
                     if let Some((done, total)) = progress(&line.text) {
                         output.status.done = Some(done);
@@ -1281,23 +1312,52 @@ impl Runner {
             exit: exit.unwrap(),
             unknown_prepare,
             compatibility_mode: false,
+            pipeline_unavailable: unavailable,
+            pipeline_complete: pipelines_complete,
             panic,
             fault,
         })
     }
 }
 
-/// Whether Play prepares shaders first ([`Runner::prepare_first_start`]):
-/// on a fresh install (no translated shaders in the cache yet; prepared, the
-/// first start reached the world in under a minute instead of compiling
-/// there for 10-15), or when the release ships
-/// `pipelines-list/created-pipelines.bin` beside vodka.exe and the cache has
-/// not taken it yet. Either holds once.
+/// Prepare a fresh cache or import a shipped pipeline list once. A launcher
+/// version cannot tell which shaders changed. The runtime keys translations
+/// by translator inputs and per-program rules, and blobs by host description.
 fn first_start_prepare(root: &Path, cache_dir: &Path) -> bool {
-    let fresh = !cache_dir.join("shaders").is_dir();
-    let list = root.join("pipelines-list").join("created-pipelines.bin").is_file()
-        && !cache_dir.join("pipelines").join("created-pipelines.bin").exists();
-    fresh || list
+    let shipped_dir = root.join("pipelines-list");
+    let cache_pipelines = cache_dir.join("pipelines");
+    let fresh = !cache_dir.join("shaders").is_dir()
+        && !cache_pipelines.join("attempted-created-pipelines.bin").is_file();
+    let list = shipped_file_changed(
+        &shipped_dir.join("created-pipelines.bin"),
+        &cache_pipelines.join("attempted-created-pipelines.bin"),
+    );
+    let quads = shipped_file_changed(
+        &shipped_dir.join("quad-pipelines.txt"),
+        &cache_pipelines.join("attempted-quad-pipelines.txt"),
+    );
+    fresh || list || quads
+}
+
+fn shipped_file_changed(shipped: &Path, attempted: &Path) -> bool {
+    if !shipped.is_file() {
+        return false;
+    }
+    let shipped_bytes = match fs::read(shipped) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("Cannot read shipped pipeline list {}: {error}", shipped.display());
+            return false;
+        }
+    };
+    match fs::read(attempted) {
+        Ok(attempted_bytes) => shipped_bytes != attempted_bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => {
+            eprintln!("Cannot read attempted pipeline list {}: {error}", attempted.display());
+            false
+        }
+    }
 }
 
 /// In the launcher's logs folder after a Play that ended with a GPU device
@@ -1317,71 +1377,6 @@ fn take_safe_start(marker: &Path) -> bool {
     }
     let _ = fs::remove_file(marker);
     true
-}
-
-/// Written after the launcher pulls an update (or detects a version change on
-/// startup), so the next Play forces `prepare-shaders --pipelines` to finish
-/// before starting the game. Removed once shader preparation succeeds.
-pub const UPDATE_RECOMPILE_MARKER: &str = "logs/recompile-after-update";
-
-/// Tracks the last launcher version whose shader/pipeline cache was initialized,
-/// so upgrades from older launchers (or manual zip updates) also clear stale
-/// caches and force recompilation once.
-const LAST_VERSION_MARKER: &str = "logs/last-launcher-version";
-
-/// Deletes only the translated shader and compiled pipeline caches under
-/// `cache_dir`, preserving DirectStorage (`dstorage/`) and relocated game
-/// image (`images/`) caches.
-pub fn clear_shader_and_pipeline_cache(cache_dir: &Path) {
-    if cache_dir.as_os_str().is_empty() {
-        return;
-    }
-    for sub in ["shaders", "pipelines"] {
-        let dir = cache_dir.join(sub);
-        if dir.exists() {
-            let _ = fs::remove_dir_all(&dir);
-        }
-    }
-}
-
-/// Clears cached shaders and compiled pipelines and marks that the next Play
-/// must recompile them before launching the game.
-pub fn mark_recompile_after_update(base: &Path, cache_dir: &Path, version: &str) {
-    clear_shader_and_pipeline_cache(cache_dir);
-    let _ = fs::create_dir_all(base.join("logs"));
-    let _ = fs::write(base.join(UPDATE_RECOMPILE_MARKER), format!("{version}\n"));
-    let _ = fs::write(base.join(LAST_VERSION_MARKER), format!("{version}\n"));
-}
-
-/// Checks whether the launcher version changed since the last run. If so (or if
-/// upgrading from an older launcher with an existing shader/pipeline cache),
-/// clears stale shader/pipeline caches once and marks the next Play to force
-/// recompilation. Returns `true` if a recompile was triggered.
-pub fn check_version_change(base: &Path, cache_dir: &Path, current_version: &str) -> bool {
-    let version_path = base.join(LAST_VERSION_MARKER);
-    let recorded = fs::read_to_string(&version_path)
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-    match recorded.as_deref() {
-        Some(prev) if prev == current_version => false,
-        Some(_) => {
-            mark_recompile_after_update(base, cache_dir, current_version);
-            true
-        }
-        None => {
-            let has_existing_cache = !cache_dir.as_os_str().is_empty()
-                && (cache_dir.join("shaders").exists() || cache_dir.join("pipelines").exists());
-            if has_existing_cache {
-                mark_recompile_after_update(base, cache_dir, current_version);
-                true
-            } else {
-                let _ = fs::create_dir_all(base.join("logs"));
-                let _ = fs::write(&version_path, format!("{current_version}\n"));
-                false
-            }
-        }
-    }
 }
 
 /// DXGI_ERROR_DEVICE_REMOVED (0x887A0005), DEVICE_HUNG (0x887A0006) and
@@ -1704,7 +1699,18 @@ mod tests {
         assert!(first_start_prepare(&exe_dir, &cache));
         fs::create_dir_all(cache.join("pipelines")).unwrap();
         fs::write(cache.join("pipelines").join("created-pipelines.bin"), b"VICPSOS1").unwrap();
+        fs::write(cache.join("pipelines").join("attempted-created-pipelines.bin"), b"VICPSOS1").unwrap();
+        fs::write(exe_dir.join("pipelines-list").join("quad-pipelines.txt"), b"quad-v1\n").unwrap();
+        fs::write(cache.join("pipelines").join("attempted-quad-pipelines.txt"), b"quad-v1\n").unwrap();
+        assert!(!first_start_prepare(&exe_dir, &cache), "the failed first prepare is not repeated");
+        fs::create_dir_all(cache.join("shaders")).unwrap();
         assert!(!first_start_prepare(&exe_dir, &cache), "the cache took the list");
+        fs::write(exe_dir.join("pipelines-list").join("created-pipelines.bin"), b"changed").unwrap();
+        assert!(first_start_prepare(&exe_dir, &cache), "a changed shipped list is prepared");
+        fs::write(exe_dir.join("pipelines-list").join("created-pipelines.bin"), b"VICPSOS1").unwrap();
+        assert!(!first_start_prepare(&exe_dir, &cache), "the shipped list is unchanged");
+        fs::write(exe_dir.join("pipelines-list").join("quad-pipelines.txt"), b"quad-v2\n").unwrap();
+        assert!(first_start_prepare(&exe_dir, &cache), "changed shipped quad keys are prepared");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1717,6 +1723,26 @@ mod tests {
         );
         assert_eq!(progress("PROGRESS 0/0"), None);
         assert_eq!(progress("containers   10 (1 duplicates skipped)"), None);
+    }
+
+    #[test]
+    fn unavailable_pipeline_replay_is_reported() {
+        assert_eq!(
+            pipeline_unavailable("PIPELINE_UNAVAILABLE missing-list").as_deref(),
+            Some("no recorded pipeline list is available")
+        );
+        assert_eq!(
+            pipeline_unavailable("PIPELINE_UNAVAILABLE missing-settings").as_deref(),
+            Some("game settings are not available")
+        );
+        assert_eq!(
+            pipeline_unavailable("PIPELINE_UNAVAILABLE missing-containers").as_deref(),
+            Some("some recorded pipelines refer to missing shader containers")
+        );
+        assert_eq!(pipeline_unavailable("PIPELINE_COMPLETE 2/2"), None);
+        assert!(pipeline_complete("PIPELINE_COMPLETE 2/2"));
+        assert!(!pipeline_complete("PIPELINE_COMPLETE 1/2"));
+        assert!(!pipeline_complete("PIPELINE_COMPLETE 0/0"));
     }
 
     #[test]
@@ -1923,67 +1949,29 @@ mod tests {
     }
 
     #[test]
-    fn update_recompile_clears_only_shader_and_pipeline_caches() {
+    fn launcher_updates_keep_learned_pipelines_and_partial_shader_progress() {
         let temp = tempfile::tempdir().unwrap();
-        let base = temp.path().join("base");
-        let cache = temp.path().join("cache");
-        for sub in ["shaders", "pipelines", "dstorage", "images"] {
-            let dir = cache.join(sub);
-            fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("file.bin"), b"data").unwrap();
+        let root = temp.path();
+        let cache = root.join("custom-cache");
+        for dir in ["logs", "pipelines-list", "custom-cache/shaders", "custom-cache/pipelines"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
         }
+        // Older launchers wrote both markers when an update interrupted preparation.
+        fs::write(root.join("logs/last-launcher-version"), b"1.3.5").unwrap();
+        fs::write(root.join("logs/recompile-after-update"), b"1.3.5").unwrap();
+        let shipped = b"shipped";
+        fs::write(root.join("pipelines-list/created-pipelines.bin"), shipped).unwrap();
+        fs::write(cache.join("pipelines/attempted-created-pipelines.bin"), shipped).unwrap();
+        let learned = cache.join("pipelines/created-pipelines.bin");
+        let partial = cache.join("shaders/partial.bin");
+        fs::write(&learned, b"learned").unwrap();
+        fs::write(&partial, b"partial").unwrap();
 
-        mark_recompile_after_update(&base, &cache, "1.3.4");
-
-        assert!(!cache.join("shaders").exists(), "shaders cache must be cleared");
-        assert!(!cache.join("pipelines").exists(), "pipelines cache must be cleared");
-        assert!(cache.join("dstorage").join("file.bin").is_file(), "dstorage cache must be kept");
-        assert!(cache.join("images").join("file.bin").is_file(), "images cache must be kept");
-        assert!(base.join(UPDATE_RECOMPILE_MARKER).is_file());
-        assert_eq!(
-            fs::read_to_string(base.join(LAST_VERSION_MARKER)).unwrap().trim(),
-            "1.3.4"
-        );
-    }
-
-    #[test]
-    fn version_change_triggers_recompile_once_and_preserves_partial_progress() {
-        let temp = tempfile::tempdir().unwrap();
-        let base = temp.path().join("base");
-        let cache = temp.path().join("cache");
-
-        // Fresh install without existing cache: records version without forcing update recompile.
-        assert!(!check_version_change(&base, &cache, "1.3.4"));
-        assert!(!base.join(UPDATE_RECOMPILE_MARKER).exists());
-
-        // Simulate compiled shaders & pipelines on 1.3.4.
-        fs::create_dir_all(cache.join("shaders")).unwrap();
-        fs::create_dir_all(cache.join("pipelines")).unwrap();
-        fs::write(cache.join("shaders").join("a.bin"), b"old").unwrap();
-
-        // Same version restart: does not clear or force recompile.
-        assert!(!check_version_change(&base, &cache, "1.3.4"));
-        assert!(cache.join("shaders").join("a.bin").is_file());
-
-        // New version 1.3.5: clears cache and sets marker.
-        assert!(check_version_change(&base, &cache, "1.3.5"));
-        assert!(!cache.join("shaders").exists());
-        assert!(!cache.join("pipelines").exists());
-        assert!(base.join(UPDATE_RECOMPILE_MARKER).is_file());
-
-        // Partial progress on 1.3.5 before recompile finishes: restarting 1.3.5 keeps it.
-        fs::create_dir_all(cache.join("shaders")).unwrap();
-        fs::write(cache.join("shaders").join("partial.bin"), b"new").unwrap();
-        assert!(!check_version_change(&base, &cache, "1.3.5"));
-        assert!(cache.join("shaders").join("partial.bin").is_file());
-        assert!(base.join(UPDATE_RECOMPILE_MARKER).is_file());
-
-        // Upgrade from older pre-marker launcher (no LAST_VERSION_MARKER, but cache exists).
-        let _ = fs::remove_file(base.join(LAST_VERSION_MARKER));
-        let _ = fs::remove_file(base.join(UPDATE_RECOMPILE_MARKER));
-        assert!(check_version_change(&base, &cache, "1.3.5"));
-        assert!(!cache.join("shaders").exists());
-        assert!(base.join(UPDATE_RECOMPILE_MARKER).is_file());
+        assert!(!first_start_prepare(root, &cache));
+        assert_eq!(fs::read(learned).unwrap(), b"learned");
+        assert_eq!(fs::read(partial).unwrap(), b"partial");
+        fs::write(root.join("pipelines-list/created-pipelines.bin"), b"updated shipped list").unwrap();
+        assert!(first_start_prepare(root, &cache));
     }
 
     #[test]
@@ -2030,6 +2018,44 @@ mod tests {
             .collect();
         assert_eq!(envs.get("LARP_D3D12_DRED").map(String::as_str), Some("1"));
         assert_eq!(envs.get("LARP_PERF_OVERLAY").map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn shader_preparation_uses_game_pipeline_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("bin");
+        let game = dir.path().join("game");
+        fs::create_dir_all(root.join("shader-replace")).unwrap();
+        fs::create_dir_all(&game).unwrap();
+        let exe = root.join("vodka.exe");
+        fs::write(&exe, b"").unwrap();
+        config::write_test_title(&game, b"");
+
+        let mut config = Config::initial(dir.path());
+        config.paths.game_dir = game;
+        config.paths.larp_exe = exe;
+        config.launch.pipeline_workers = Some(3);
+        config.launch.lazy_pipelines = true;
+        config.launch.custom_env.insert("LARP_DEPTH_OF_FIELD".into(), "0".into());
+
+        let prepare = prepare_command(&config, &root, Kind::Shaders).unwrap();
+        assert!(!config.paths.game_dir.join("bindings.ini").exists());
+        let play = prepare_command(&config, &root, Kind::Play).unwrap();
+        let envs = |command: &Command| {
+            command
+                .get_envs()
+                .filter_map(|(key, value)| Some((key.to_os_string(), value?.to_os_string())))
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let play = envs(&play);
+        let prepare = envs(&prepare);
+        assert_eq!(prepare, play, "preparation and gameplay environments differ");
+
+        config.paths.bindings = dir.path().join("custom-bindings.ini");
+        let prepare = prepare_command(&config, &root, Kind::Shaders).unwrap();
+        assert!(!config.paths.bindings.exists());
+        let play = prepare_command(&config, &root, Kind::Play).unwrap();
+        assert_eq!(envs(&prepare), envs(&play), "custom bindings environments differ");
     }
 
     #[test]

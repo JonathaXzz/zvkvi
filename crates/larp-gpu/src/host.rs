@@ -1822,7 +1822,13 @@ fn create() -> windows::core::Result<Host> {
             }
         }
         let mut device: Option<ID3D12Device> = None;
-        D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        // The system's choice, which Windows keeps by the program's path;
+        // `LARP_GPU=high`: the card with the most memory, whatever that says
+        // (with no display on, Windows puts the processor's graphics first
+        // even where high performance is asked for).
+        let fastest = std::env::var("LARP_GPU").is_ok_and(|v| v.trim().eq_ignore_ascii_case("high"));
+        let adapter = if fastest { roomiest_card() } else { None };
+        D3D12CreateDevice(adapter.as_ref(), D3D_FEATURE_LEVEL_12_0, &mut device)?;
         let device = device.ok_or_else(windows::core::Error::empty)?;
         // Before any swap chain is made (skip Streamline if Intel XeSS FG is requested).
         if !crate::xefg::on() {
@@ -1920,6 +1926,9 @@ fn create() -> windows::core::Result<Host> {
                 wine,
                 bvh_fences = larp_shader::emit::bvh_fences_enabled(),
                 heap_first_lane = larp_shader::emit::heap_first_lane_enabled(),
+                uniform_first_lane = larp_shader::emit::uniform_first_lane_enabled(),
+                loop_exit = larp_shader::emit::loop_exit_enabled(),
+                loop_tails = larp_shader::emit::loop_tails_enabled(),
                 coherent_views = larp_shader::emit::coherent_views_enabled(),
                 no_live_quads = larp_shader::emit::no_live_quads(),
                 kills_go_on = larp_shader::emit::kills_go_on_key().as_deref().unwrap_or("off"),
@@ -15592,25 +15601,167 @@ impl Host {
 
 /// A visible top-level window of this process: the one the title made, if
 /// it made one.
+///
+/// Native mods run in this process too and may make their own top-level
+/// windows: a trainer's overlay, or a mod's warning dialog left open while
+/// the swap chain is made (#337), which then got the picture while the
+/// title's window stayed white. The title's windows carry the property the
+/// HLE `CreateWindowEx` hook leaves on them (`larp.wndproc`), so those win.
+/// A window without it is only taken if it is plausibly a game window (not
+/// a tool, no-activate or transparent window, not a standard dialog, not
+/// tiny), and only while the title has made no window at all: if its window
+/// exists but is not shown yet, another window must not win the race, so the
+/// layer makes its own window instead, as it does without mods. Ported from
+/// skuza-oss/vodka#3996, with the dialog exclusion added.
 fn title_window() -> Option<HWND> {
+    #[derive(Default)]
+    struct Found {
+        title: Option<HWND>,
+        other: Option<HWND>,
+        title_hidden: bool,
+    }
     extern "system" fn visit(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
         let mut process = 0;
         // SAFETY: a window handle from the enumeration; `found` is ours.
         unsafe {
             GetWindowThreadProcessId(hwnd, Some(&mut process));
-            if process == windows::Win32::System::Threading::GetCurrentProcessId()
-                && IsWindowVisible(hwnd).as_bool()
-            {
-                *(found.0 as *mut Option<HWND>) = Some(hwnd);
-                return false.into();
+            if process != windows::Win32::System::Threading::GetCurrentProcessId() {
+                return true.into();
+            }
+            let found = &mut *(found.0 as *mut Found);
+            let hooked = !GetPropW(hwnd, w!("larp.wndproc")).0.is_null();
+            if !IsWindowVisible(hwnd).as_bool() {
+                found.title_hidden |= hooked;
+                return true.into();
+            }
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let mut class = [0u16; 16];
+            let len = GetClassNameW(hwnd, &mut class).max(0) as usize;
+            let dialog = is_dialog_class(&class[..len.min(class.len())]);
+            let mut client = RECT::default();
+            let _ = GetClientRect(hwnd, &mut client);
+            let (width, height) = (client.right - client.left, client.bottom - client.top);
+            match window_candidate(hooked, ex_style, dialog, width, height) {
+                WindowCandidate::Title => {
+                    found.title = Some(hwnd);
+                    return false.into();
+                }
+                WindowCandidate::Other if found.other.is_none() => found.other = Some(hwnd),
+                _ => {}
             }
         }
         true.into()
     }
-    let mut found: Option<HWND> = None;
+    let mut found = Found::default();
     // SAFETY: the callback only writes `found`, which outlives the call.
     let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut found as isize)) };
-    found
+    let chosen = pick_window(found.title, found.other, found.title_hidden);
+    if found.title.is_none() && found.other.is_some() {
+        if chosen.is_some() {
+            tracing::info!(
+                "swap chain: the title made no window yet; using another window of this process"
+            );
+        } else {
+            tracing::info!(
+                "swap chain: the title's window is not shown yet; \
+                 not using another window of this process"
+            );
+        }
+    }
+    chosen
+}
+
+/// The title's shown window, else another plausible window of this process,
+/// but only while the title has no window at all (`title_hidden`: it has one
+/// that is not shown yet).
+fn pick_window<T>(title: Option<T>, other: Option<T>, title_hidden: bool) -> Option<T> {
+    title.or(if title_hidden { None } else { other })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WindowCandidate {
+    /// Made by the title (hooked by the HLE `CreateWindowEx`).
+    Title,
+    /// Not the title's, but could be a game window.
+    Other,
+    /// A tool, overlay or dialog window (a mod's), never presented to.
+    No,
+}
+
+/// The smallest client area a window not made by the title must have to be
+/// presented to.
+const MIN_FOREIGN_WINDOW: (i32, i32) = (320, 200);
+
+/// The class of a standard Win32 dialog (`MessageBox`, `DialogBox`): `#32770`.
+fn is_dialog_class(class: &[u16]) -> bool {
+    class.iter().copied().eq("#32770".encode_utf16())
+}
+
+fn window_candidate(
+    hooked: bool,
+    ex_style: u32,
+    dialog: bool,
+    width: i32,
+    height: i32,
+) -> WindowCandidate {
+    if hooked {
+        WindowCandidate::Title
+    } else if dialog
+        || ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0) != 0
+        || width < MIN_FOREIGN_WINDOW.0
+        || height < MIN_FOREIGN_WINDOW.1
+    {
+        WindowCandidate::No
+    } else {
+        WindowCandidate::Other
+    }
+}
+
+#[cfg(test)]
+mod title_window_tests {
+    use super::*;
+
+    #[test]
+    fn a_mod_window_is_never_presented_to() {
+        // A trainer's hidden 1x1 menu and 64x64 overlay windows (skuza-oss/vodka#3989).
+        assert_eq!(window_candidate(false, 0, false, 1, 1), WindowCandidate::No);
+        assert_eq!(window_candidate(false, 0, false, 64, 64), WindowCandidate::No);
+        assert_eq!(
+            window_candidate(false, WS_EX_TOOLWINDOW.0, false, 2560, 1440),
+            WindowCandidate::No
+        );
+        assert_eq!(
+            window_candidate(false, WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0, false, 2560, 1440),
+            WindowCandidate::No
+        );
+        // #337: a mod's 720x420 warning dialog, larger than the size floor.
+        assert_eq!(window_candidate(false, 0, true, 720, 420), WindowCandidate::No);
+        assert_eq!(window_candidate(false, 0, false, 2458, 1353), WindowCandidate::Other);
+    }
+
+    #[test]
+    fn a_mod_window_never_beats_a_title_window_not_shown_yet() {
+        assert_eq!(pick_window(None, Some(2), true), None);
+        assert_eq!(pick_window(None, Some(2), false), Some(2));
+        assert_eq!(pick_window(Some(1), Some(2), true), Some(1));
+        assert_eq!(pick_window::<u8>(None, None, false), None);
+    }
+
+    #[test]
+    fn the_titles_window_wins_whatever_its_shape() {
+        assert_eq!(window_candidate(true, 0, false, 2458, 1353), WindowCandidate::Title);
+        assert_eq!(window_candidate(true, WS_EX_TOOLWINDOW.0, true, 1, 1), WindowCandidate::Title);
+    }
+
+    #[test]
+    fn only_the_dialog_class_counts_as_a_dialog() {
+        let utf16 = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+        assert!(is_dialog_class(&utf16("#32770")));
+        assert!(!is_dialog_class(&utf16("#3277")));
+        assert!(!is_dialog_class(&utf16("#327700")));
+        assert!(!is_dialog_class(&utf16("LarpWindow")));
+        assert!(!is_dialog_class(&[]));
+    }
 }
 
 /// The window the swap chain shows the picture in; 0 before there is one.
@@ -17866,6 +18017,39 @@ fn resolve_layouts_for_read_copy(
         resolved
     } else {
         all.map(|layout| vec![(crate::barriers::WHOLE, layout)])
+    }
+}
+
+/// The place of the card with the most memory of its own among `cards`
+/// (whether it is a software one, its memory).
+fn most_memory(cards: &[(bool, usize)]) -> Option<usize> {
+    (0..cards.len()).filter(|&i| !cards[i].0).max_by_key(|&i| cards[i].1)
+}
+
+/// The card `LARP_GPU=high` asks for.
+fn roomiest_card() -> Option<windows::core::IUnknown> {
+    // SAFETY: plain DXGI calls.
+    let cards: Vec<(IDXGIAdapter1, DXGI_ADAPTER_DESC1)> = unsafe {
+        let factory = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
+        (0..).map_while(|i| factory.EnumAdapters1(i).ok()).filter_map(|a| a.GetDesc1().ok().map(|d| (a, d))).collect()
+    };
+    let software = |d: &DXGI_ADAPTER_DESC1| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
+    let best = most_memory(&cards.iter().map(|(_, d)| (software(d), d.DedicatedVideoMemory)).collect::<Vec<_>>())?;
+    let (card, desc) = &cards[best];
+    let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+    tracing::info!(card = String::from_utf16_lossy(&desc.Description[..end]), "LARP_GPU=high: the card with the most memory");
+    card.cast().ok()
+}
+
+#[cfg(test)]
+mod card_choice_tests {
+    #[test]
+    fn the_roomiest_card_is_the_one_with_the_most_memory_of_its_own() {
+        // As Windows lists them with no display on: the processor's graphics first.
+        let (software, card) = (true, false);
+        assert_eq!(super::most_memory(&[(card, 485), (card, 24516), (software, 0)]), Some(1));
+        assert_eq!(super::most_memory(&[(software, 99999), (card, 485)]), Some(1));
+        assert_eq!(super::most_memory(&[(software, 0)]), None);
     }
 }
 
