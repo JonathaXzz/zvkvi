@@ -520,18 +520,35 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
 
 /// The settings a translation runs with, matching `crate::shader_cache::build`.
 fn translation_settings() -> [u8; 32] {
-    translation_settings_for(larp_shader::emit::host_float_bits())
+    crate::descriptor::host::probe_view_limit();
+    translation_settings_for(
+        larp_shader::emit::host_float_bits(),
+        crate::shader_cache::postfx_asked(),
+        larp_shader::emit::join_edges(),
+    )
 }
 
-fn translation_settings_for(float_bits: u32) -> [u8; 32] {
+fn translation_settings_for(
+    float_bits: u32,
+    postfx: larp_shader::emit::Strips,
+    join_edges: bool,
+) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(&larp_shader::emit::loop_limit().to_le_bytes());
-    crate::descriptor::host::probe_view_limit();
     hash.update(&larp_shader::emit::view_heap_limit().to_le_bytes());
     hash.update(&larp_shader::emit::view_title_limit().to_le_bytes());
     hash.update(&[u8::from(larp_shader::emit::host_uses_wave32())]);
     hash.update(&larp_shader::emit::host_max_wave().to_le_bytes());
     hash.update(&float_bits.to_le_bytes());
+    // File-based effect choices are absent from the environment, but change
+    // DXIL and hence blob names. Match the translation cache's captured choices.
+    hash.update(&[
+        u8::from(postfx.vignette),
+        u8::from(postfx.gradient),
+        u8::from(postfx.dof),
+        u8::from(postfx.heat_haze),
+        u8::from(join_edges),
+    ]);
     crate::shader_cache::hash_amd_settings(&mut hash);
     hash.update(&[u8::from(larp_shader::emit::host_nvidia())]);
     hash.update(&larp_shader::emit::shader_opt().to_le_bytes());
@@ -657,9 +674,43 @@ mod tests {
 
     #[test]
     fn a_host_float_mode_changes_the_translation_identity() {
-        assert_ne!(translation_settings_for(0), translation_settings_for(1));
-        assert_ne!(translation_settings_for(1), translation_settings_for(0b111));
-        assert_eq!(translation_settings_for(0b101), translation_settings_for(0b101));
+        let settings = |bits| translation_settings_for(bits, Default::default(), true);
+        assert_ne!(settings(0), settings(1));
+        assert_ne!(settings(1), settings(0b111));
+        assert_eq!(settings(0b101), settings(0b101));
+    }
+
+    fn identity_for_settings(postfx: larp_shader::emit::Strips, join_edges: bool) -> [u8; 32] {
+        let mut p = parts();
+        p.translation = translation_settings_for(0, postfx, join_edges);
+        p.identity()
+    }
+
+    #[test]
+    fn effective_file_screen_effect_choices_reject_a_stale_warm_manifest() {
+        use larp_shader::emit::Strips;
+        let kept = Strips::default();
+        let identity = identity_for_settings(kept, true);
+        let bytes = encode(&identity, vec![(name(1), name(2))]);
+        assert!(decode(&bytes, &identity).is_some());
+        // These are the effective choices installed by settings::ours, without
+        // any corresponding environment change or different title pipeline.
+        for stripped in [
+            Strips { dof: true, ..kept },
+            Strips { vignette: true, ..kept },
+            Strips { gradient: true, ..kept },
+            Strips { heat_haze: true, ..kept },
+        ] {
+            let entries = decode(&bytes, &identity_for_settings(stripped, true));
+            assert!(entries.is_none(), "stale file choices accepted: {stripped:?}");
+            assert_eq!(warm_decision(Mode::On, true, entries.is_some(), true), Warm::Normal);
+        }
+    }
+
+    #[test]
+    fn effective_edge_joining_rejects_a_stale_warm_manifest() {
+        let bytes = encode(&identity_for_settings(Default::default(), true), vec![(name(1), name(2))]);
+        assert!(decode(&bytes, &identity_for_settings(Default::default(), false)).is_none());
     }
 
     #[test]
