@@ -479,6 +479,7 @@ export const worldFields: string[] = ['draw_scale', 'crowd_density', 'traffic_de
 export const upscalingTabFields: string[] = [
   'upscaler',
   'upscaler_mode',
+  'fsr_version',
   'dlssPreset',
   'ray_reconstruction',
   'dlssInt8',
@@ -530,6 +531,7 @@ export const friendlyDescriptions: Record<string, string> = {
   upscaler_mode: 'Higher quality renders more native pixels; Performance gives more FPS. Native / DLAA renders at full resolution for the best image (Series X only, needs the most VRAM).',
   ray_reconstruction: 'Replaces built-in spatial RT denoisers with NVIDIA DLSS Ray Reconstruction (Preset F). Requires nvngx_dlssd.dll in Runtimes.',
   upscaler_sharpening: 'Post-upscale sharpening strength (HDR-safe AMD RCAS/CAS for DLSS and XeSS, built-in RCAS for FSR).',
+  fsr_version: 'Which AMD FSR runs: FSR 4 or FSR 3.1. Auto uses FSR 4 on RX 9000 cards and FSR 3.1 on older cards.',
   upscaler_sharpener: 'AMD RCAS/CAS filter for DLSS and XeSS: RCAS prevents halos and damps RT grain (default); CAS adds extra micro-contrast pop.',
   neural_rendering: 'Experimental DLSS 5 lighting and detail on FSR or XeSS, off by default. RX 7000 and RX 9000 cards. Needs a model made from your own nvngx_dlssnr.dll (see the README).',
   neural_rendering_scale: 'Lower values cost less FPS but keep less fine detail.',
@@ -590,6 +592,11 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
   ray_reconstruction: [
     { value: 'off', label: 'Off', matches: ['default', 'off'] },
     { value: 'on', label: 'On' },
+  ],
+  fsr_version: [
+    { value: 'default', label: 'Auto' },
+    { value: '4', label: 'FSR 4' },
+    { value: '3.1', label: 'FSR 3.1' },
   ],
   neural_rendering: [
     { value: 'default', label: 'Off', matches: ['default', 'off'] },

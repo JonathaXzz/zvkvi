@@ -671,6 +671,9 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (key === 'upscaler_mode' || key === 'upscaler_sharpening') {
     if (up === 'off') return { disabled: true, offHint: 'Only when Upscaler is enabled.' }
   }
+  if (key === 'fsr_version' && up !== 'fsr' && !(up === 'default' && !isNvidiaGpu())) {
+    return { disabled: true, offHint: 'Only when Upscaler is set to FSR.' }
+  }
   if (key === 'dlssPreset' || key === 'ray_reconstruction' || key === 'dlssInt8') {
     if (up === 'off' || up === 'fsr' || up === 'xess') {
       return { disabled: true, offHint: 'Only when Upscaler is set to DLSS or Auto.' }
