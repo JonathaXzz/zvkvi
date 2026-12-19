@@ -337,10 +337,26 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     true
 }
 
+/// Whether the value being chosen shows at once, before it is confirmed:
+/// the first-person field of view, so the player sees the angle they pick.
+fn previews(def: &larp_game::settings::Setting) -> bool {
+    def.target == Target::FirstPersonFov
+}
+
+/// Puts back what a previewing option runs with, after a choice left
+/// unconfirmed.
+fn end_previews(s: &State) {
+    for o in s.opts.iter().filter(|o| previews(o.def)) {
+        super::ours(o.def.target, o.written());
+    }
+}
+
 fn close(s: &mut State) {
     mnk::set_capturing_rebind(false);
     s.menu.open = false;
-    s.menu.edit = None;
+    if s.menu.edit.take().is_some() {
+        end_previews(s);
+    }
     s.menu.rebind = None;
     s.menu.rebind_swallow = false;
     s.menu.repeat = None;
@@ -627,17 +643,31 @@ fn act_on(s: &mut State, act: u32) {
     if let Some(e) = s.menu.edit {
         let def = s.opts[o].def;
         let n = def.choices.len() + 1;
-        if act & (UP | LEFT) != 0 {
-            s.menu.edit = Some(step_choice(def, e, n - 1, n));
+        let stepped = if act & (UP | LEFT) != 0 {
+            Some(step_choice(def, e, n - 1, n))
         } else if act & (DOWN | RIGHT) != 0 {
-            s.menu.edit = Some(step_choice(def, e, 1, n));
+            Some(step_choice(def, e, 1, n))
+        } else {
+            None
+        };
+        if let Some(to) = stepped {
+            s.menu.edit = Some(to);
+            if previews(def) && s.opts[o].env.is_none() {
+                super::ours(def.target, pick(to).map(|i| def.choices[i].value));
+            }
         } else if act & CONFIRM != 0 {
             s.menu.edit = None;
             if !hidden(def, e) {
                 change(s, o, pick(e));
             }
+            if previews(def) {
+                end_previews(s);
+            }
         } else if act & BACK != 0 {
             s.menu.edit = None;
+            if previews(def) {
+                end_previews(s);
+            }
         }
         return;
     }
@@ -1256,7 +1286,7 @@ fn show(s: &State) {
                         format!("This run: {cur}.")
                     }
                 } else {
-                    super::ours_status(o.def.target)
+                    super::ours_status(o.def)
                 };
                 let detail = if is_zh { zh::when_detail(when) } else { file::when(when) };
                 (detail, tone, running)

@@ -7,6 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+pub mod fov;
 pub mod native;
 
 const FIRST_PERSON: u32 = 2;

@@ -302,7 +302,7 @@ const PACKAGES: &[Package] = &[
     Package {
         id: "xess",
         title: "Intel XeSS 3.0.2",
-        detail: "XeSS upscaling and frame generation.",
+        detail: "XeSS upscaling and frame generation (2×–4×; 3×/4× on NVIDIA and AMD by an in-memory unlock of this version).",
         folder: "xess",
         source: Source::Archive {
             url: "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",

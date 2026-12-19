@@ -271,9 +271,9 @@ $payload = Join-Path $stage $package
 $backup = Join-Path $stage 'previous'
 $makensis = if (-not $SkipInstaller) { Find-Makensis } else { $null }
 
-$rootFiles = @('vodka.exe', 'vodka-znver5.exe', 'vodka-launcher.exe', 'LICENSE', 'README.md', 'README.zh-CN.md', 'CHANGELOG.md', 'play.ps1')
+$rootFiles = @('vodka.exe', 'vodka-znver5.exe', 'vodka-launcher.exe', 'LICENSE', 'README.md', 'README.zh-CN.md', 'CHANGELOG.md', 'play.ps1', 'test-route.ps1')
 $subfolders = @{
-    'scripts' = '^(get-runtimes\.ps1|shader-pack\.sha256)$'
+    'scripts' = '^(get-runtimes\.ps1|shader-pack\.sha256|test-route-example\.txt)$'
     'licenses' = '^(D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS)\.txt$'
     'pipelines-list' = '^(created-pipelines\.bin|quad-pipelines\.txt)$'
     # The troubleshooting skill for a player's own AI (.claude/skills/vodka-rdna-fix).
@@ -284,9 +284,11 @@ $copies = [ordered]@{
     'README.md' = 'README.md'
     'README.zh-CN.md' = 'README.zh-CN.md'
     'play.ps1' = 'scripts\play.ps1'
+    'test-route.ps1' = 'scripts\test-route.ps1'
     'CHANGELOG.md' = 'CHANGELOG.md'
     'scripts/get-runtimes.ps1' = 'scripts\get-runtimes.ps1'
     'scripts/shader-pack.sha256' = 'scripts\shader-pack.sha256'
+    'scripts/test-route-example.txt' = 'scripts\test-route-example.txt'
     'licenses/D3D12MA-LICENSE.txt' = 'crates\larp-gpu\d3d12ma\LICENSE.txt'
     'licenses/D3D12MA-NOTICES.txt' = 'crates\larp-gpu\d3d12ma\NOTICES.txt'
     'licenses/VI-Ultrawide-CREDITS.txt' = 'crates\larp-ultrawide\CREDITS.txt'
