@@ -4350,6 +4350,12 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     if !writes.is_empty() {
         write_copies(&ready.copies, l, &jobs, &writes);
         passes = true;
+        if order_position_copies() {
+            // NVIDIA under vkd3d-proton can hang when builds overlap the position copies'
+            // dispatches (upstream vodka #6204); apart from the inter-build waits.
+            // SAFETY: an open list, after the position copies and before any build.
+            unsafe { l4.ResourceBarrier(&[uav_barrier()]) };
+        }
     }
     crate::cardzones::own(l, "layer: ray-tracing structure builds");
     // SAFETY: an open list; the structures, scratch and inputs live while the list holds
@@ -4380,10 +4386,25 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             });
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
         }
-        // Scoped to the built structures and layer scratch, or global when any
-        // build used the title's scratch (so later title passes cannot
-        // overwrite the scratch while a build is still reading/writing it).
-        let mut after = build_barriers(&build_resources, scratch.as_ref(), title_scratch);
+        // Global: besides the built structures and the scratch, this orders the positions'
+        // pool and counters the passes above wrote (read by later traces) and the title's
+        // later writes to the geometry the builds read (a vertex buffer skinned again while a
+        // build still reads it corrupts the structure). `LARP_RT_SCOPED_BARRIERS=1` scopes it
+        // to the structures and the layer's scratch as before, plus the pool and counters written.
+        let mut after = if scoped_rt_barriers() {
+            let mut scoped = build_barriers(&build_resources, scratch.as_ref(), title_scratch);
+            let global = title_scratch || (build_resources.is_empty() && scratch.is_none());
+            let tables = !instances_prepared.arrays.is_empty();
+            if !global && (!writes.is_empty() || tables) {
+                scoped.push(pool_uav_barrier(&ready.copies._pool));
+            }
+            if !global && tables {
+                scoped.push(pool_uav_barrier(&ready.counts));
+            }
+            scoped
+        } else {
+            vec![uav_barrier()]
+        };
         if let Some(p) = &post {
             after.push(transition(&p.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE));
         }
@@ -4879,6 +4900,19 @@ fn scoped_uav_barriers<'a>(resources: impl IntoIterator<Item = &'a ID3D12Resourc
 fn uav_barriers_or_global<'a>(resources: impl IntoIterator<Item = &'a ID3D12Resource>) -> Vec<D3D12_RESOURCE_BARRIER> {
     let barriers = scoped_uav_barriers(resources);
     if barriers.is_empty() { vec![uav_barrier()] } else { barriers }
+}
+
+/// `LARP_RT_SCOPED_BARRIERS=1`: the wait after a call's structure builds is scoped to what it
+/// knows by resource, not global ([`record_jobs`]). Off by default, as upstream.
+fn scoped_rt_barriers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_RT_SCOPED_BARRIERS").is_some_and(|v| v == "1"))
+}
+
+/// Whether a global wait stands between the position copies and the builds: NVIDIA under Wine.
+fn order_position_copies() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_shader::emit::host_nvidia() && crate::host::on_wine())
 }
 
 /// The UAV barriers that must precede a build whose batch cannot overlap
