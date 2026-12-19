@@ -491,6 +491,11 @@ pub(crate) struct FileId {
 }
 
 impl FileId {
+    /// The file's name, without its folders (as the path was lowered).
+    pub(super) fn basename(&self) -> Option<&str> {
+        self.path.rsplit(['/', '\\']).next().filter(|name| !name.is_empty())
+    }
+
     pub(crate) fn of(path: &str, file: &std::fs::File) -> Option<FileId> {
         let meta = file.metadata().ok()?;
         let path: Box<str> = path.to_lowercase().into();
