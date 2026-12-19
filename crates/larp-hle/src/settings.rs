@@ -345,10 +345,11 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (0.0..=1.0).contains(v)),
         },
-        // DLSS sharpening filter: rcas (0) or cas (1).
+        // Upscaler sharpening filter: rcas (0), cas (1) or nis (2).
         Target::Sharpener => match text.trim().to_ascii_lowercase().as_str() {
             "0" | "rcas" => Some(0.0),
             "1" | "cas" => Some(1.0),
+            "2" | "nis" => Some(2.0),
             _ => None,
         },
         // FSR 4 or FSR 3.1, by the version's number (`4`, `4.0`, `3.1`,
@@ -1696,6 +1697,18 @@ mod tests {
         let def = SETTINGS.iter().find(|s| s.key == BLUR_SCALE_KEY).unwrap();
         assert!(matches!(def.target, Target::Field { kind: Kind::F32, .. }));
         assert_eq!(def.when, When::Now);
+    }
+
+    #[test]
+    fn sharpener_accepts_nis_and_keeps_rcas_default() {
+        let def = SETTINGS.iter().find(|d| d.target == Target::Sharpener).unwrap();
+        assert_eq!(parse(def, "default"), Some(None));
+        assert_eq!(def.target.layer_default(), Some("rcas"));
+        assert_eq!(parse(def, "rcas"), Some(Some(0)));
+        assert_eq!(parse(def, "cas"), Some(Some(1)));
+        assert_eq!(parse(def, "NIS"), Some(Some(2)));
+        assert_eq!(parse(def, "2"), Some(Some(2)));
+        assert_eq!(parse(def, "3"), None);
     }
 
     #[test]
