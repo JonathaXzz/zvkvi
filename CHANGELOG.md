@@ -1,9 +1,25 @@
 # Changelog
 
-## Unreleased
+## 1.4.2 — faster AMD shaders, RDNA 4 ray-query crash fix, visual-quality fixes, pipelines prepared before launch, FSR version option
 
+The release build of 1.4.2-pre.4 with everything merged into main after it. It brings together 1.4.2-pre.1 to 1.4.2-pre.4 below and the changes here.
+
+**Shaders must be translated again once.** The shader translator and twelve replacement shaders changed, so the first start after updating rebuilds the shader and pipeline caches. Run **Prepare Shaders** in the launcher once after updating, or expect the first load to take much longer (on an RX 7900 XTX test PC: about 6 minutes instead of about 2). Later starts are as fast as before.
+
+On that test PC (RX 7900 XTX, 4K output, FSR Quality, 60 fps cap, same scene, 2 minutes each), 1.4.2 averaged 53.8 fps against 50.8 for 1.4.2-pre.4, with the lowest 5-second average at 50.2 against 47.0 and about 0.3 GB less card memory. One run each.
+
+- **Ray-query reads guarded in twelve replacement shaders (#349)**: VODKA's replacement shaders read a hit's data before testing that there is a hit, which can end the device on RDNA 4. The twelve fixed shaders are built into `vodka.exe` and used on AMD cards. `LARP_GUARDED_SHADERS=0` goes back to the `shader-replace` folder's.
+- **A full draw-record pool no longer crashes the game (#349)**: the pool holds 40,000 records instead of 20,000. `LARP_RECORD_POOL=0` keeps the game's pool.
+- **Indirect passes over 65,535 groups run in parts, and a mip bias fix (#349).**
+- **Visual-quality fixes from larp-more-better v0.6.3 (#348)**: shadow comparison samplers compare again, less texture shimmer, held retail settings that caused glowing hair, white fog, vanishing trees and blocky lamp tiles (`LARP_ULTRA_HOLDS=0` lifts them), hair tile shadows, and water and fog shader fixes.
+- **Shader translator (#336, #196)**: loop limits tested before group barriers (`LARP_LOOP_FOLD`), per-lane descriptor indices for RDNA 2 lighting and decals (`LARP_HEAP_NONUNIFORM`), and on AMD, side-entered loop tails duplicated to cut register spills (`LARP_LOOP_TAILS=0` turns it off).
+- **Prepare Shaders also prepares recorded game pipelines (#279)**, so less pipeline work is left for the first load.
 - **FSR version option**: a new `fsr_version` option (launcher Upscaling tab, F10 menu, `settings.ini`, or `LARP_FSR_VERSION`) picks FSR 4 or FSR 3.1. By default RX 9000 cards (RDNA 4) use FSR 4 and older AMD cards use FSR 3.1. Before this, the newest version AMD's runtime offered was taken, so RX 6000 and RX 7000 cards ran FSR 4.
 - **XeSS frame generation by default on non-NVIDIA cards**: with Frame generator on Auto, XeSS is picked whenever its files are installed and the card is not NVIDIA's, even when Streamline's files are there (the default runtime download installs them). Before this, Streamline's files made Auto fall back to FSR on AMD cards.
+- **Present to the game's window, not a mod's dialog or overlay (#339).**
+- **VI-Ultrawide v0.1.11 (#226, #350)**, with the horizontal safe zone at 0.5 by default.
+- **`vodka-rdna-fix` (#335)**: a troubleshooting skill for a player's own AI, shipped in the release folder.
+- **Build**: CI runs the Rust tests (#351).
 
 ## 1.4.2-pre.4 — experimental DLSS 5 neural rendering on AMD, caches kept across updates, faster AMD compute shaders, first-person in the camera menu
 
