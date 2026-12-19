@@ -22,6 +22,9 @@ const NR_ARCHIVE_SIZE: u64 = 745_405_590;
 const NR_MAX_MEMBER: u64 = 276_162_560;
 
 const OG_VODKA_GITHUB_API: &str = "https://api.github.com/repos/skuza-oss/vodka/releases/latest";
+const OG_VODKA_LATEST_PAGE: &str = "https://github.com/skuza-oss/vodka/releases/latest";
+const OG_VODKA_TAG_PAGE: &str = "https://github.com/skuza-oss/vodka/releases/tag/";
+const OG_VODKA_DOWNLOADS: &str = "https://github.com/skuza-oss/vodka/releases/download";
 const OG_VODKA_ZIP_ASSET: &str = "vodka-win64.zip";
 const OG_VODKA_SUMS_ASSET: &str = "SHA256SUMS.txt";
 pub const SHADER_MANIFEST_NAME: &str = "shader-pack-manifest.json";
@@ -1237,10 +1240,42 @@ fn fetch_og_release(client: &reqwest::blocking::Client) -> Result<(OgRelease, &'
             Err(err) => errors.push(format!("{source}: {err}")),
         }
     }
+    // The API allows 60 calls an hour without a token (403 "rate limit exceeded" past
+    // that). The release page is not counted against it: its redirect names the tag, and
+    // the two assets are at fixed download URLs.
+    match og_release_from_page(client) {
+        Ok(release) => return Ok((release, "GitHub release page")),
+        Err(err) => errors.push(format!("GitHub release page: {err}")),
+    }
     bail!(
         "Could not check latest OG VODKA release (skuza-oss/vodka): {}",
         errors.join("; ")
     )
+}
+
+/// The latest release's tag from where `releases/latest` redirects, with the shader zip and
+/// its checksums at their download URLs.
+fn og_release_from_page(client: &reqwest::blocking::Client) -> Result<OgRelease> {
+    let resp = client.get(OG_VODKA_LATEST_PAGE).send()?.error_for_status()?;
+    let tag = og_tag_from_url(resp.url().as_str())
+        .ok_or_else(|| anyhow!("the release page did not lead to a tag ({})", resp.url()))?;
+    let asset = |name: &str| OgAsset {
+        name: name.to_owned(),
+        browser_download_url: format!("{OG_VODKA_DOWNLOADS}/{tag}/{name}"),
+    };
+    Ok(OgRelease {
+        assets: vec![asset(OG_VODKA_ZIP_ASSET), asset(OG_VODKA_SUMS_ASSET)],
+        tag_name: tag,
+    })
+}
+
+/// `…/releases/tag/<tag>` → `<tag>`, for a tag of the characters release tags use.
+fn og_tag_from_url(url: &str) -> Option<String> {
+    let tag = url.split('?').next()?.strip_prefix(OG_VODKA_TAG_PAGE)?.trim_end_matches('/');
+    (!tag.is_empty()
+        && tag.len() <= 64
+        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')))
+    .then(|| tag.to_owned())
 }
 
 fn extract_og_shaders(
@@ -1891,6 +1926,18 @@ mod tests {
             "https://github.com@evil.example/vodka-win64.zip"
         ));
         assert!(!allowed_shader_url("https://evil.example/vodka-win64.zip"));
+    }
+
+    #[test]
+    fn the_release_page_redirect_names_the_tag() {
+        assert_eq!(
+            og_tag_from_url("https://github.com/skuza-oss/vodka/releases/tag/v0.8.1").as_deref(),
+            Some("v0.8.1")
+        );
+        assert_eq!(og_tag_from_url("https://github.com/skuza-oss/vodka/releases/tag/v0.8.1/?x=1").as_deref(), Some("v0.8.1"));
+        assert_eq!(og_tag_from_url("https://github.com/skuza-oss/vodka/releases"), None);
+        assert_eq!(og_tag_from_url("https://github.com/skuza-oss/vodka/releases/tag/../x"), None);
+        assert_eq!(og_tag_from_url("https://example.com/skuza-oss/vodka/releases/tag/v1"), None);
     }
 
     #[test]
