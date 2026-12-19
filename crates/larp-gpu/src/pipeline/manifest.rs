@@ -146,6 +146,8 @@ const VRAM_RUNTIME_ONLY: &[&str] = &[
     "LARP_PLACED_UNMAP_EVICT",
     "LARP_TEXTURE_AT_CACHE",
     "LARP_LAZY_DEPTH_PLANES",
+    "LARP_RT_COMPACT_SEGREGATE",
+    "LARP_RT_SLAB_MB",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["LARP_PRELOAD_", "LARP_LOG_", "LARP_FRAME_WARP"];
