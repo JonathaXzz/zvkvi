@@ -288,7 +288,7 @@ fn preload_allowed_for(tier: u8) -> bool {
 
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
-    shaders: Vec<Arc<Shader>>,
+    pub(super) shaders: Vec<Arc<Shader>>,
     pub(crate) graphics: Option<Box<GraphicsState>>,
     queue_state: AtomicU8,
     /// Startup preload tier ([`TIER_NONE`]..=[`TIER_NO_DEPTH_OTHER`]).
@@ -1331,7 +1331,7 @@ fn queue(p: &Arc<Pending>) {
 
 /// Lazy mode skips replay of the full creation list. Still prepare the
 /// pipelines a cutscene cannot afford to wait on during its first shots.
-fn lazy_pipelines() -> bool {
+pub(super) fn lazy_pipelines() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         std::env::var("LARP_LAZY_PIPELINES")
@@ -1349,6 +1349,10 @@ fn prior_draws() -> &'static HashSet<String> {
 
 fn preload_on_creation(lazy: bool, compute: bool, tier: u8) -> bool {
     !lazy || compute || tier == TIER_DRAWN
+}
+
+pub(super) fn preload_for_offline(lazy: bool, compute: bool, drawn_or_critical: bool) -> bool {
+    preload_on_creation(lazy, compute, if drawn_or_critical { TIER_DRAWN } else { TIER_NONE })
 }
 
 /// Compute dispatches are synchronous. Deferring them to their first
@@ -2008,7 +2012,7 @@ fn glass_safe_device(device: u32) -> bool {
 }
 
 /// Whether one of `shaders` is left out on an AMD card ([`left_out_on_amd`]).
-fn crashes_amd(shaders: &[Arc<Shader>]) -> bool {
+pub(super) fn crashes_amd(shaders: &[Arc<Shader>]) -> bool {
     shaders.iter().any(|s| left_out_on_amd(&s.hash))
 }
 
