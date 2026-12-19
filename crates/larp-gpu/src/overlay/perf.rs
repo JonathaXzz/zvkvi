@@ -177,7 +177,7 @@ fn pools(account: &crate::hostmem::Account, used: u64) -> Vec<larp_overlay::Pool
             Pool::ReadBack => "Readback",
             Pool::FedHeap | Pool::Diagnostics | Pool::AliasPool => continue,
         };
-        entries.push(larp_overlay::Pool { name: name.into(), bytes });
+        entries.push(larp_overlay::Pool { name: larp_overlay::lang::tr(name).into(), bytes });
         other -= bytes;
     }
     if other > 0 {
@@ -185,7 +185,7 @@ fn pools(account: &crate::hostmem::Account, used: u64) -> Vec<larp_overlay::Pool
             other += entries.pop().unwrap().bytes;
         }
         let at = entries.partition_point(|p| p.bytes >= other);
-        entries.insert(at, larp_overlay::Pool { name: "Other".into(), bytes: other });
+        entries.insert(at, larp_overlay::Pool { name: larp_overlay::lang::tr("Other").into(), bytes: other });
     }
     entries
 }
@@ -754,7 +754,7 @@ mod sampler {
     /// This tree's Reflex 2 Frame Warp telemetry (`crate::framewarp`):
     /// what keeps it from warping, else what it does.
     fn frame_warp(fw: crate::framewarp::OverlayStats) -> FrameWarp {
-        let note = |text: &str, problem| FrameWarp::Note { text: text.into(), problem };
+        let note = |text: &'static str, problem| FrameWarp::Note { text: larp_overlay::lang::tr(text).into(), problem };
         if fw.missing_dll {
             note("Missing Frame Warp library", true)
         } else if !fw.trusted {

@@ -3,6 +3,7 @@ use super::draw::{left, low, right};
 use super::layout::{CAPTION, LABEL, PAD, ROW, VALUE};
 use crate::text::{Face, TextStyle, fit};
 use crate::{Canvas, Point, Rect, Rgb, Theme};
+use crate::lang::tr;
 
 const STYLE: TextStyle = TextStyle::new(Face::SemiBold, 12.0);
 const AXIS: f32 = 40.0;
@@ -88,13 +89,13 @@ fn cap(points: &[Point], spike: &Spike, base: f32) -> Vec<Point> {
 
 fn caption(c: &mut Canvas, t: &Theme, r: Rect, view: &PerfView) {
     let y = r.y + CAPTION - ROW / 2.0;
-    let label = if view.frame_generation.is_some() { "Real frame time" } else { "Frame time" };
+    let label = tr(if view.frame_generation.is_some() { "Real frame time" } else { "Frame time" });
     let start = left(c, r.x + PAD, y, label, LABEL, t.muted);
     let mut end = r.right() - PAD;
     if view.full.is_none() {
         if let Some(lows) = view.lows {
             let x = right(c, end, y, &low(lows.one_percent_ms), VALUE, t.fg);
-            end = right(c, x, y, "1% low ", LABEL, t.muted) - 10.0;
+            end = right(c, x, y, tr("1% low "), LABEL, t.muted) - 10.0;
         }
         if let Some(ms) = view.frame_ms {
             left(c, start, y, &fit(&format!(" {ms:.1} ms"), VALUE, end - start), VALUE, t.fg);

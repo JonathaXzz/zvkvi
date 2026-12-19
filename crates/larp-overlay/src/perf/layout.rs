@@ -105,10 +105,12 @@ impl<'a> Layout<'a> {
     }
 
     fn line(&mut self, gap: f32, label: &'static str, value: String, warn: bool) {
+        let label = crate::lang::tr(label);
         self.push(gap, ROW, Block::Line { label, value, warn });
     }
 
     fn meter(&mut self, label: &'static str, value: String, fraction: Option<f32>, warn: bool) {
+        let label = crate::lang::tr(label);
         let gap = if matches!(self.blocks.last(), Some((_, Block::Meter { .. }))) { 3.0 } else { 11.0 };
         self.push(gap, ROW, Block::Meter { label, value, fraction, warn });
     }
@@ -141,7 +143,7 @@ impl<'a> Layout<'a> {
         }
         if let Some((used, budget)) = full.shared.filter(|&(used, _)| used > 0) {
             let value = if budget > 0 {
-                format!("{:.1} of {:.1} GB", gb(used), gb(budget))
+                crate::lang::pick(format!("{:.1} of {:.1} GB", gb(used), gb(budget)), || format!("{:.1} / {:.1} GB", gb(used), gb(budget)))
             } else {
                 format!("{:.1} GB", gb(used))
             };
@@ -153,7 +155,7 @@ impl<'a> Layout<'a> {
         match warp {
             FrameWarp::Note { text, problem } => {
                 let width = self.size.width - 2.0 * PAD;
-                if text::measure(text, VALUE) + text::measure("Reflex Frame Warp", LABEL) + 10.0 <= width {
+                if text::measure(text, VALUE) + text::measure(crate::lang::tr("Reflex Frame Warp"), LABEL) + 10.0 <= width {
                     self.line(9.0, "Reflex Frame Warp", text.clone(), *problem);
                 } else {
                     self.line(9.0, "Reflex Frame Warp", String::new(), false);
@@ -172,9 +174,11 @@ impl<'a> Layout<'a> {
 
     fn pipelines(&mut self, p: Pipelines) {
         self.push(9.0, 1.0, Block::Divider);
-        self.line(9.0, "Pipelines", format!("{} ready", count(p.ready)), false);
+        self.line(9.0, "Pipelines", crate::lang::pick(format!("{} ready", count(p.ready)), || format!("已就绪 {}", count(p.ready))), false);
         if p.making > 0 || p.queued > 0 {
-            self.line(1.0, "In progress", format!("{} building, {} queued", count(p.making), count(p.queued)), false);
+            let progress = crate::lang::pick(format!("{} building, {} queued", count(p.making), count(p.queued)),
+                || format!("编译 {}，排队 {}", count(p.making), count(p.queued)));
+            self.line(1.0, "In progress", progress, false);
         }
     }
 }

@@ -1612,8 +1612,8 @@ fn progress() {
 /// The progress card: what is being made, its count, and a bar under it.
 fn progress_panel(made: u64, of: u64) -> larp_overlay::Notice {
     larp_overlay::Notice::Progress {
-        headline: "Preparing shaders".into(),
-        detail: Some("Compiling pipelines".into()),
+        headline: larp_overlay::lang::tr("Preparing shaders").into(),
+        detail: Some(larp_overlay::lang::tr("Compiling pipelines").into()),
         done: (of != 0).then_some((made, of)),
         warning: None,
     }

@@ -62,12 +62,6 @@ pub(super) fn poll_at(s: &mut State, held: u32, anything: bool, raw_vks: &[u8], 
         } else {
             s.menu.open = true;
             s.menu.swallow = None;
-            if zh::enabled() {
-                let word = |en| zh::ui(en).unwrap_or(en).to_owned();
-                larp_overlay::settings::set_labels(larp_overlay::settings::Labels {
-                    close: word("Close"), vram_in_use: word("VRAM in use"), reset: word("Reset to default"),
-                });
-            }
             pointer::set_open(true);
             view::refresh(s, now, true);
         }

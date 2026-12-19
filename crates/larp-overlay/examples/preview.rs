@@ -18,6 +18,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let [theme, scale, folder] = args.as_slice() else {
         return Err("Usage: preview <theme> <scale> <output-folder>".into());
     };
+    // `LARP_OVERLAY_LANG=zh` previews the Chinese panels (with `LARP_OVERLAY_FONT` off Windows).
+    larp_overlay::lang::set_chinese(std::env::var("LARP_OVERLAY_LANG").is_ok_and(|v| v.trim().starts_with("zh")));
     let theme = Theme::parse(&theme.to_string_lossy());
     let scale: f32 = scale.to_string_lossy().parse()?;
     if !scale.is_finite() || scale <= 0.0 {

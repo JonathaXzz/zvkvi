@@ -190,7 +190,7 @@ fn vram(c: &mut Canvas, t: &Theme, memory: &Vram) {
     text(c, BAR.x, y, &super::labels().vram_in_use, bold, t.fg);
     let gb = |bytes: u64| bytes as f64 / 1_073_741_824.0;
     let limit = memory.target.unwrap_or(memory.budget);
-    let suffix = if limit == 0 { " GB".into() } else { format!(" of {:.1} GB", gb(limit)) };
+    let suffix = if limit == 0 { " GB".into() } else { crate::lang::pick(format!(" of {:.1} GB", gb(limit)), || format!(" / {:.1} GB", gb(limit))) };
     let x = BAR.right() - measure(&suffix, BODY);
     let used = format!("{:.1}", gb(memory.used));
     text(c, x - measure(&used, bold), y, &used, bold, t.fg);

@@ -23,8 +23,10 @@ pub struct Labels {
 }
 
 impl Default for Labels {
+    /// In the overlays' language ([`crate::lang`]).
     fn default() -> Self {
-        Self { close: "Close".into(), vram_in_use: "VRAM in use".into(), reset: "Reset to default".into() }
+        use crate::lang::tr;
+        Self { close: tr("Close").into(), vram_in_use: tr("VRAM in use").into(), reset: tr("Reset to default").into() }
     }
 }
 

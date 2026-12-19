@@ -649,6 +649,8 @@ fn read_options(
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
 pub fn load(path: PathBuf) {
+    // F9, the notices and F10 speak the same language ([`zh::enabled`]).
+    larp_overlay::lang::set_chinese(zh::enabled());
     let mut writable = true;
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
