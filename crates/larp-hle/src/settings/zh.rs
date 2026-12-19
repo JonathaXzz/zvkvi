@@ -111,6 +111,30 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
             "神经渲染帧复用",
             "网络每运行一帧后，重建的帧数。占用更多显存，换取更高帧数；快速运动时画质下降，帧时间也不够均匀。",
         ),
+        "neural_style" => (
+            "神经渲染风格",
+            "网络的画面风格：标准、自然（更柔和的调色）或电影感（电影式调色）。立即生效。",
+        ),
+        "neural_intensity" => (
+            "神经渲染强度",
+            "网络增强效果的强度：0 不增强，1 网络原本的强度，2 加倍。",
+        ),
+        "neural_local_structure" => (
+            "神经渲染局部细节",
+            "网络加上的表面细节：越低越平滑，越高细节越多。",
+        ),
+        "neural_local_tone" => (
+            "神经渲染局部色调",
+            "网络加上的局部对比和光影：越低越平，越高对比越强。",
+        ),
+        "neural_auto_mask" => (
+            "神经渲染皮肤蒙版",
+            "自动找出皮肤并单独处理，让脸部可以有自己的质感（见皮肤质感）。",
+        ),
+        "neural_skin_structure" => (
+            "神经渲染皮肤质感",
+            "开启皮肤蒙版时皮肤上的细节：-1 与画面其他部分相同，0 光滑，1 细节最多。",
+        ),
         "ray_reconstruction" => (
             "光线重建",
             "使用 DLSS 对光追反射与阴影降噪。需要 nvngx_dlssd.dll，启动时配置空间滤波器。",
@@ -391,6 +415,9 @@ pub(super) fn choice(text: &str) -> String {
         "linear" => "线性".to_owned(),
         "quadratic" => "二次曲线".to_owned(),
         "Game default" => "游戏默认".to_owned(),
+        "standard" => "标准".to_owned(),
+        "natural" => "自然".to_owned(),
+        "cinematic" => "电影感".to_owned(),
         other => match other.strip_suffix(" deg") {
             Some(degrees) => format!("{degrees}°"),
             None => other.to_owned(),

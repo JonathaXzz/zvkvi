@@ -14,7 +14,7 @@ struct ID3D12Device;
 struct ID3D12GraphicsCommandList;
 struct ID3D12Resource;
 
-#define VNR_ABI 2u
+#define VNR_ABI 3u
 
 // vnr_record's results: the network ran; it is not ready yet (building, or its check runs); it does not run
 // (vnr_status says why). The last two leave the picture as it was.
@@ -42,6 +42,13 @@ typedef struct VnrFrame {
     float pre_exposure;
     uint32_t reuse_frames;   // frames rebuilt after each one the network runs on: 0 to 3
     float scale;             // the network's size as a part of the output's: 0.5 to 1
+    // The look (DLSSNR-AMD's network controls, as its own menu names them):
+    uint32_t style;          // 0 Standard, 1 Natural, 2 Cinematic
+    float intensity;         // the enhancement's strength: 0 to 2, 1 the network's own
+    float local_structure;   // 0 to 2, 1
+    float local_tone;        // 0 to 2, 1
+    float skin_structure;    // -1 to 1, -1 leaves skin as the rest; only with automatic_mask
+    uint32_t automatic_mask; // 1: skin found and treated on its own (the character mask)
     uint32_t reserved;
 } VnrFrame;
 
@@ -69,6 +76,6 @@ VNR_API void vnr_status(VnrStatus* out);
 
 #ifdef __cplusplus
 }
-static_assert(sizeof(VnrFrame) == 96, "nr.rs lays it out the same");
+static_assert(sizeof(VnrFrame) == 120, "nr.rs lays it out the same");
 static_assert(sizeof(VnrStatus) == 344, "nr.rs lays it out the same");
 #endif
