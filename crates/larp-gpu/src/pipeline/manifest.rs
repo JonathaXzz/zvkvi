@@ -52,7 +52,7 @@ const RECORD: usize = 32;
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
 /// diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 71] = [
+const RUNTIME_ONLY: [&str; 72] = [
     "LARP_FG_PACING",
     "LARP_KEEP_SRV_LAYOUT",
     "LARP_UPLOAD_ARENA_SHARED",
@@ -124,6 +124,7 @@ const RUNTIME_ONLY: [&str; 71] = [
     "LARP_JOIN_WAKE",
     "LARP_WAIT_SPIN_US",
     "LARP_PIPELINE_EXE_HASH_FROM",
+    "LARP_RECORD_POOL",
 ];
 /// Startup allocation and retention policies never change shader input.
 const UPLOAD_RUNTIME_ONLY: &[&str] = &[

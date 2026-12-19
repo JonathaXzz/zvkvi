@@ -12,6 +12,7 @@ mod inspect;
 mod mips;
 mod mods;
 mod pieces;
+mod record_room;
 mod run;
 mod shader;
 mod subrender;
