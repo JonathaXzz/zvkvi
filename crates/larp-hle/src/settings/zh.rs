@@ -79,6 +79,10 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
             "DLSS 锐化器",
             "DLSS 锐化滤镜：AMD RCAS (防振铃+降噪，默认) 或 AMD CAS (对比度自适应微对比度)。实时生效。",
         ),
+        "fsr_version" => (
+            "FSR 版本",
+            "FSR 超分时使用的 AMD FSR 版本：FSR 4 或 FSR 3.1。默认 RX 9000 (RDNA 4) 使用 FSR 4，其余显卡使用 FSR 3.1。",
+        ),
         "neural_rendering" => (
             "神经渲染 (DLSS 5)",
             "实验性功能。在 FSR 或 XeSS 输出上运行 DLSS 5 神经渲染网络。支持 RX 7000 和 RX 9000 系列，需要用你自己的 nvngx_dlssnr.dll 提取模型。",

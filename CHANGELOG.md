@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **FSR version option**: a new `fsr_version` option (launcher Upscaling tab, F10 menu, `settings.ini`, or `LARP_FSR_VERSION`) picks FSR 4 or FSR 3.1. By default RX 9000 cards (RDNA 4) use FSR 4 and older AMD cards use FSR 3.1. Before this, the newest version AMD's runtime offered was taken, so RX 6000 and RX 7000 cards ran FSR 4.
+- **XeSS frame generation by default on non-NVIDIA cards**: with Frame generator on Auto, XeSS is picked whenever its files are installed and the card is not NVIDIA's, even when Streamline's files are there (the default runtime download installs them). Before this, Streamline's files made Auto fall back to FSR on AMD cards.
+
 ## 1.4.2-pre.4 — experimental DLSS 5 neural rendering on AMD, caches kept across updates, faster AMD compute shaders, first-person in the camera menu
 
 Everything merged into main after 1.4.2-pre.3.

@@ -454,6 +454,8 @@ export const zhCN: Readonly<Record<string, string>> = {
   "DLSS Frame Gen + Reflex": "DLSS 帧生成与 Reflex",
   "DLSS INT8 Acceleration (RTX 20/30)": "DLSS INT8 加速（RTX 20/30）",
   "DLSS Render Preset": "DLSS 渲染预设",
+  "Which AMD FSR runs: FSR 4 or FSR 3.1. Auto uses FSR 4 on RX 9000 cards and FSR 3.1 on older cards.": "使用哪个 AMD FSR：FSR 4 或 FSR 3.1。自动：RX 9000 显卡使用 FSR 4，较旧显卡使用 FSR 3.1。",
+  "Only when Upscaler is set to FSR.": "仅当超分辨率设为 FSR 时可用。",
   "DLSS sharpening filter: RCAS prevents halos and damps RT grain (default); CAS adds extra micro-contrast pop.": "DLSS 的锐化滤镜。RCAS 可抑制光晕并减少光追噪点（默认）；CAS 能提升细节对比度。",
   "DLSS uses NVIDIA Streamline (highest image quality); FSR works on any GPU.": "DLSS 通过 NVIDIA Streamline 工作，画质更好；FSR 可用于任何受支持的显卡。",
   "Drive-By Aim": "驾车瞄准",

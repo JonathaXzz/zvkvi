@@ -108,7 +108,8 @@ pub fn settle() -> bool {
 
 /// The size the UI is laid out at for a `res` output with the default
 /// `hud_scale` (4K proportions: at least 3840x2160 in both directions, so
-/// 3840x2400 at 16:10), which the Series S UI plane's target is sized to:
+/// 3840x2400 at 16:10, and 1% more where a size off 16:9 is that big already),
+/// which the Series S UI plane's target is sized to:
 /// VODKA's back-buffer budget for a [`start_hosted`] run makes room for it.
 pub fn ui_size(res: (u32, u32)) -> (u32, u32) {
     let o = options::Options {
