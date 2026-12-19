@@ -1,10 +1,11 @@
 //! Replacement shaders of VODKA's that this program carries itself, for Radeon cards.
 //!
-//! These twelve read a ray query's committed hit (its instance, geometry, primitive, front face, barycentrics) before
-//! they know that there is one. DXR leaves that undefined, and on RDNA 4 it can end the device: on an RX 9070 XT 14 of
+//! These thirteen read a ray query's committed hit (its instance, geometry, primitive, front face, barycentrics)
+//! before they know that there is one. DXR leaves that undefined, and on RDNA 4 it can end the device: on an RX 9070 XT 14 of
 //! 100 world loads were lost with the stock shaders, none of 100 with two of them guarded (LiquidChrist, on
 //! skuza-oss/vodka #3699). Ours (`shaders/replace`) are VODKA v0.7.7's with each such read behind the hit test; the
-//! values were only used on a hit, so the picture is the same.
+//! values were only used on a hit, so the picture is the same. The thirteenth, `02737aba304c298a`
+//! (ComputeClosestDepth, its front face), is upstream VODKA v0.8.x's, guarded there.
 //!
 //! They are built in because the launcher keeps the `shader-replace` folder as VODKA's latest release has it. On
 //! another card, or with `LARP_GUARDED_SHADERS=0`, the folder's are used (`larp_gpu::shader_replace`).
@@ -26,7 +27,7 @@ mod tests {
 
     #[test]
     fn every_built_in_replacement_is_usable() {
-        assert_eq!(GUARDED.len(), 12);
+        assert_eq!(GUARDED.len(), 13);
         assert_eq!(shader_replace::built_in(GUARDED), GUARDED.len());
     }
 
