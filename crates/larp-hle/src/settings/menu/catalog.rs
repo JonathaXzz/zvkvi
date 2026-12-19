@@ -74,7 +74,10 @@ const GRAPHICS: &[Keys] = &[
     keys("Effects", &[
         "motion_blur", "depth_of_field", "vignette", "aim_vignette", "dark_edges", "heat_haze", "rain_fix",
     ]),
-    keys("Experimental", &["neural_rendering", "neural_rendering_scale", "neural_reuse"]),
+    keys("Experimental", &[
+        "neural_rendering", "neural_rendering_scale", "neural_reuse", "neural_style", "neural_intensity",
+        "neural_local_structure", "neural_local_tone", "neural_skin_structure", "neural_auto_mask",
+    ]),
 ];
 
 const DISPLAY: &[Keys] = &[
@@ -399,6 +402,9 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
             ("texture_detail", "1 level down") => "一半".into(),
             ("texture_detail", "2 levels down") => "四分之一".into(),
             (_, "always") => "始终".into(),
+            ("neural_style", "standard") => "标准".into(),
+            ("neural_style", "natural") => "自然".into(),
+            ("neural_style", "cinematic") => "电影".into(),
             (_, "linear") => "线性".into(),
             (_, "quadratic") => "二次曲线".into(),
             _ => zh::choice(text).into(),
@@ -430,6 +436,9 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
         (_, "off") => "Off",
         (_, "on") => "On",
         (_, "boost") => "Boost",
+        (_, "standard") => "Standard",
+        (_, "natural") => "Natural",
+        (_, "cinematic") => "Cinematic",
         (_, "full") => "Full",
         (_, "native") => "Native",
         (_, "ultra quality") => "Ultra quality",
@@ -464,7 +473,8 @@ const SLIDERS: &[&str] = &[
     "tex_lod_scale_objects", "tex_lod_scale_hd", "tex_lod_scale_orphan_hd", "tex_lod_scale_lod",
     "tex_lod_scale_slod1", "tex_lod_scale_slod2", "tex_lod_scale_slod3", "tex_lod_scale_slod4",
     "vehicle_hd_count", "sharpen_intensity", "hdr_peak_brightness", "hdr_brightness", "hdr_black_level",
-    "hdr_paper_white", "first_person_fov", "left_stick_sensitivity", "right_stick_sensitivity",
+    "hdr_paper_white", "first_person_fov", "left_stick_sensitivity", "right_stick_sensitivity", "neural_intensity",
+    "neural_local_structure", "neural_local_tone", "neural_skin_structure",
 ];
 
 /// Choices shown with the most detail on the left; the others with the
@@ -505,7 +515,8 @@ pub(super) fn relevant(key: &str, value: &dyn Fn(&str) -> f64) -> bool {
         "upscaler_sharpener" => value("upscaler") > 0.0 && value("upscaler_sharpening") > 0.0,
         "scaling_mode" => value("upscaler") == 0.0,
         "frame_generator" => value("frame_generation") > 0.0,
-        "neural_rendering_scale" | "neural_reuse" => value("neural_rendering") > 0.0,
+        "neural_rendering_scale" | "neural_reuse" | "neural_style" | "neural_intensity" | "neural_local_structure"
+        | "neural_local_tone" | "neural_skin_structure" | "neural_auto_mask" => value("neural_rendering") > 0.0,
         "motion_blur_limit" | "motion_blur_scale" => value("motion_blur") > 0.0,
         "first_person_fov" => value("first_person") > 0.0,
         "frame_warp_reach" => value("frame_warp") > 0.0,
