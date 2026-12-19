@@ -29,7 +29,7 @@ mod zh;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
@@ -141,6 +141,26 @@ static SWAP_FACE_BUTTONS: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn swap_face_buttons() -> bool {
     SWAP_FACE_BUTTONS.load(Ordering::Relaxed)
+}
+
+// The menu writes only the choice; the weather thread (`apps/larp` `rain.rs`)
+// owns every change to the title's memory. 0 follows the launcher, 1 off, 2 on.
+static RAIN_FIX: AtomicU8 = AtomicU8::new(0);
+static RAIN_HOOK: AtomicBool = AtomicBool::new(false);
+
+/// The F10 override of the launcher's Rain fix: `None` follows
+/// `LARP_RAIN_FIX`, so the launcher's value never locks F10.
+pub fn rain_fix() -> Option<bool> {
+    match RAIN_FIX.load(Ordering::Relaxed) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+/// Called once at startup, after the weather update hook is in.
+pub fn set_rain_hook_available() {
+    RAIN_HOOK.store(true, Ordering::Relaxed);
 }
 
 /// A change waits for the manager's update: the one thing the update's
@@ -350,7 +370,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::RayReconstruction | Target::NeuralRendering | Target::ScreenEffect(_) | Target::Hdr => {
+        Target::RayReconstruction | Target::NeuralRendering | Target::ScreenEffect(_) | Target::Hdr | Target::RainFix => {
             match text.trim().to_ascii_lowercase().as_str() {
                 "0" | "off" | "false" | "no" => Some(0.0),
                 "1" | "on" | "true" | "yes" => Some(1.0),
@@ -405,6 +425,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::SwapFaceButtons => SWAP_FACE_BUTTONS.store(value == Some(1.0), Ordering::Relaxed),
+        Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         // Read once, at the first translation; the aim vignette by `apps/larp` through
         // [`screen_effect_kept`].
@@ -446,7 +467,11 @@ fn ours_status(target: Target) -> String {
         Target::Hdr => larp_gpu::hdr::status(),
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
+        Target::RainFix if !RAIN_HOOK.load(Ordering::Relaxed) => {
+            "Rain Fix unavailable. Requires the weather hook for build 1.0.2.1.".into()
+        }
         Target::SwapFaceButtons
+        | Target::RainFix
         | Target::FirstPerson
         | Target::ScreenEffect(_)
         | Target::DrawScale
@@ -817,7 +842,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Hdr
             | Target::DrawScale
             | Target::CrowdDensity
-            | Target::TrafficDensity => None,
+            | Target::TrafficDensity
+            | Target::RainFix => None,
         }
     }
 }
@@ -859,7 +885,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Hdr
             | Target::DrawScale
             | Target::CrowdDensity
-            | Target::TrafficDensity => {}
+            | Target::TrafficDensity
+            | Target::RainFix => {}
         }
     }
 }

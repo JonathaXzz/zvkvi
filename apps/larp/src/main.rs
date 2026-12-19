@@ -14,6 +14,7 @@ mod inspect;
 mod mips;
 mod mods;
 mod pieces;
+mod rain;
 mod record_room;
 mod run;
 mod shader;

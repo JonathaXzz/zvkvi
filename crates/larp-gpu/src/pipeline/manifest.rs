@@ -52,7 +52,7 @@ const RECORD: usize = 32;
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
 /// diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 72] = [
+const RUNTIME_ONLY: [&str; 73] = [
     "LARP_FG_PACING",
     "LARP_KEEP_SRV_LAYOUT",
     "LARP_UPLOAD_ARENA_SHARED",
@@ -103,6 +103,7 @@ const RUNTIME_ONLY: [&str; 72] = [
     "LARP_MENU_INPUT_HOLD",
     "LARP_GAME_LANGUAGE",
     "LARP_WEATHER_FIX",
+    "LARP_RAIN_FIX",
     "LARP_VSYNC",
     "LARP_TEARING",
     "LARP_MOUSE_RAW_THREAD",
@@ -756,7 +757,7 @@ mod tests {
             "LARP_PIPELINE_WAIT_MS", "LARP_PIPELINE_HOLD_PRIORITY", "LARP_WORKER_STACK_MB", "LARP_LOG",
             "LARP_LOG_FILE", "LARP_CARD_TIMES", "LARP_WARM_MANIFEST", "LARP_HIDE_PIPELINE_BANNER",
             "LARP_FG_PACING",
-            "LARP_GAME_LANGUAGE", "LARP_WEATHER_FIX", "LARP_VSYNC", "LARP_TEARING", "larp_log", "PATH", "LARPX",
+            "LARP_GAME_LANGUAGE", "LARP_WEATHER_FIX", "LARP_RAIN_FIX", "LARP_VSYNC", "LARP_TEARING", "larp_log", "PATH", "LARPX",
             "LARP_SHADER_REPLACE", "VKD3D_CONFIG", "LARP_PRELOADX", "Larp_Pipeline_Blobs",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));

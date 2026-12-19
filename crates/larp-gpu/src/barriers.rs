@@ -1405,6 +1405,97 @@ pub(crate) fn clamp_after(list: &HostList, dst: &ID3D12Resource) {
     unsafe { list.list7.Barrier(&[group]) };
 }
 
+const ACCESS_CONSTANT_BUFFER: u32 = 0x2;
+/// How a list's shaders read its slab of copied constants
+/// (`HostList::card_constants_at`): as a constant buffer (a root view) and
+/// through a raw view (a table's constants).
+const CARD_READ: u32 = ACCESS_CONSTANT_BUFFER | ACCESS_SHADER_RESOURCE;
+
+fn card_buffer(sync: [u32; 2], access: [u32; 2], resource: *mut core::ffi::c_void) -> Buffer {
+    Buffer { sync, access, resource, offset: 0, size: u64::MAX }
+}
+
+/// The buffer barriers before copying `src` (a shadow) into `dst` (the
+/// list's slab of copied constants): the slab out of its shader reads when
+/// this list's shaders could read it already (`dst_was_readable`), and the
+/// shadow from whatever wrote it (a shader of this list, a copy, an upload)
+/// to the copy's read.
+///
+/// A legacy UAV barrier orders UAV accesses only with later UAV accesses, so
+/// it gave the copy no sight of a compute shader's UAV writes just before:
+/// the title's 4-byte GPU counters (the weather particles' live counts,
+/// `CS_UpdateDecals` and `CS_EndUpdate`) were copied stale as zeros and the
+/// falling rain went missing. From upstream vodka's falling rain fix.
+fn card_copy_barriers_before(
+    compute: bool,
+    src: Option<*mut core::ffi::c_void>,
+    dst: *mut core::ffi::c_void,
+    dst_was_readable: bool,
+) -> ([Buffer; 2], usize) {
+    let shader_sync = if compute { SYNC_COMPUTE_SHADING } else { SYNC_ALL_SHADING };
+    let mut barriers = [card_buffer([0, 0], [0, 0], std::ptr::null_mut()); 2];
+    let mut count = 0;
+    if dst_was_readable {
+        barriers[count] = card_buffer([shader_sync, SYNC_COPY], [CARD_READ, ACCESS_COPY_DEST], dst);
+        count += 1;
+    }
+    if let Some(src) = src {
+        barriers[count] = card_buffer([SYNC_ALL, SYNC_COPY], [ACCESS_COMMON, ACCESS_COPY_SOURCE], src);
+        count += 1;
+    }
+    (barriers, count)
+}
+
+/// The buffer barriers after that copy: the slab to the shaders' reads, and
+/// the shadow released from the copy for whatever comes next.
+fn card_copy_barriers_after(
+    compute: bool,
+    src: Option<*mut core::ffi::c_void>,
+    dst: *mut core::ffi::c_void,
+) -> ([Buffer; 2], usize) {
+    let shader_sync = if compute { SYNC_COMPUTE_SHADING } else { SYNC_ALL_SHADING };
+    let mut barriers = [card_buffer([SYNC_COPY, shader_sync], [ACCESS_COPY_DEST, CARD_READ], dst); 2];
+    let mut count = 1;
+    if let Some(src) = src {
+        barriers[count] = card_buffer([SYNC_COPY, SYNC_ALL], [ACCESS_COPY_SOURCE, ACCESS_COMMON], src);
+        count += 1;
+    }
+    (barriers, count)
+}
+
+fn record_buffer_barriers(list: &HostList, barriers: &[Buffer]) {
+    if barriers.is_empty() {
+        return;
+    }
+    list.note_gpu_barrier_work();
+    let group = D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_BUFFER,
+        NumBarriers: barriers.len() as u32,
+        Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: barriers.as_ptr().cast() },
+    };
+    // SAFETY: an open list; `Buffer` has `D3D12_BUFFER_BARRIER`'s layout,
+    // `barriers` outlives the call, and the buffers are borrowed from the caller.
+    unsafe { list.list7.Barrier(&[group]) };
+}
+
+/// [`card_copy_barriers_before`], recorded into `list`.
+pub(crate) fn card_copy_before(
+    list: &HostList,
+    src: Option<&ID3D12Resource>,
+    dst: &ID3D12Resource,
+    dst_was_readable: bool,
+) {
+    let (barriers, count) =
+        card_copy_barriers_before(list.compute, src.map(Interface::as_raw), dst.as_raw(), dst_was_readable);
+    record_buffer_barriers(list, &barriers[..count]);
+}
+
+/// [`card_copy_barriers_after`], recorded into `list`.
+pub(crate) fn card_copy_after(list: &HostList, src: Option<&ID3D12Resource>, dst: &ID3D12Resource) {
+    let (barriers, count) = card_copy_barriers_after(list.compute, src.map(Interface::as_raw), dst.as_raw());
+    record_buffer_barriers(list, &barriers[..count]);
+}
+
 /// Records the wait `wait` of the layer's own into `list`: its global
 /// barrier ([`Wait::global`]).
 pub(crate) fn wait(list: &HostList, wait: Wait) {
@@ -2651,5 +2742,34 @@ mod copy_source_layout_tests {
         assert_eq!(d.sync, [SYNC_COMPUTE_SHADING, SYNC_COPY]);
         assert_eq!(d.access, [ACCESS_SHADER_RESOURCE, ACCESS_COPY_DEST]);
         assert_eq!(d.layout, [27, LAYOUT_COPY_DEST]);
+    }
+
+    #[test]
+    fn card_copy_barriers_order_the_shadow_and_the_slab_on_both_list_types() {
+        let src = 0x1000usize as *mut core::ffi::c_void;
+        let dst = 0x2000usize as *mut core::ffi::c_void;
+        for (compute, shader_sync) in [(false, SYNC_ALL_SHADING), (true, SYNC_COMPUTE_SHADING)] {
+            // A fresh slab: only the shadow goes to the copy's read.
+            let (before, n) = card_copy_barriers_before(compute, Some(src), dst, false);
+            assert_eq!(n, 1);
+            assert_eq!(before[0].resource, src);
+            assert_eq!(before[0].sync, [SYNC_ALL, SYNC_COPY]);
+            assert_eq!(before[0].access, [ACCESS_COMMON, ACCESS_COPY_SOURCE]);
+            // A slab its shaders could read already: the slab first, then the shadow.
+            let (before, n) = card_copy_barriers_before(compute, Some(src), dst, true);
+            assert_eq!(n, 2);
+            assert_eq!(before[0].resource, dst);
+            assert_eq!(before[0].sync, [shader_sync, SYNC_COPY]);
+            assert_eq!(before[0].access, [CARD_READ, ACCESS_COPY_DEST]);
+            assert_eq!(before[1].resource, src);
+            // After: the slab readable, the shadow released.
+            let (after, n) = card_copy_barriers_after(compute, Some(src), dst);
+            assert_eq!(n, 2);
+            assert_eq!(after[0].resource, dst);
+            assert_eq!(after[0].sync, [SYNC_COPY, shader_sync]);
+            assert_eq!(after[0].access, [ACCESS_COPY_DEST, CARD_READ]);
+            assert_eq!(after[1].sync, [SYNC_COPY, SYNC_ALL]);
+            assert_eq!(after[1].access, [ACCESS_COPY_SOURCE, ACCESS_COMMON]);
+        }
     }
 }

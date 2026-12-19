@@ -88,6 +88,9 @@ pub enum Target {
     CrowdDensity,
     /// Live road & parked vehicle traffic density multiplier (`larp_hle::population`).
     TrafficDensity,
+    /// Live override of the launcher's Rain fix (`apps/larp` `rain.rs`); its
+    /// default follows `LARP_RAIN_FIX`.
+    RainFix,
 }
 
 impl Target {
@@ -117,6 +120,7 @@ impl Target {
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
+            Target::RainFix => Some("launcher"),
         }
     }
 
@@ -146,7 +150,8 @@ impl Target {
             | Target::DisplayMode
             | Target::Hdr
             | Target::CrowdDensity
-            | Target::TrafficDensity => false,
+            | Target::TrafficDensity
+            | Target::RainFix => false,
         }
     }
 }
@@ -632,6 +637,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Start("the title's shaders are translated with it once, at start"),
         env: Some("LARP_DEPTH_OF_FIELD"),
+    },
+    Setting {
+        key: "rain_fix",
+        page: Page::Picture,
+        label: "Rain Fix override (F10)",
+        about: "Default follows the launcher. On or Off overrides it immediately. Missions and cutscenes keep their own rain.",
+        target: Target::RainFix,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "swap_face_buttons",
