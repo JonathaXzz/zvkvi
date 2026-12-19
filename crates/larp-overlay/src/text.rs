@@ -89,6 +89,14 @@ fn fallback() -> Option<&'static FontVec> {
                          "YuGothM.ttc", "meiryo.ttc", "malgun.ttf"] {
                 files.push(fonts.join(name));
             }
+            // Under Wine the host's own fonts are on Z:.
+            for unix in ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                         "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+                         "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+                         "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc"] {
+                files.push(std::path::PathBuf::from(format!("Z:{}", unix.replace('/', "\\"))));
+            }
         }
         files.into_iter().find_map(|path| {
             let data = std::fs::read(&path).ok()?;

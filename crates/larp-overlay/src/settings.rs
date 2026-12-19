@@ -14,6 +14,32 @@ mod tests;
 /// The panel's size; it is always the same.
 pub const SIZE: Size = Size::new(1060.0, 630.0);
 
+/// The few words the panel draws itself, in the menu's language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Labels {
+    pub close: String,
+    pub vram_in_use: String,
+    pub reset: String,
+}
+
+impl Default for Labels {
+    fn default() -> Self {
+        Self { close: "Close".into(), vram_in_use: "VRAM in use".into(), reset: "Reset to default".into() }
+    }
+}
+
+static LABELS: std::sync::OnceLock<Labels> = std::sync::OnceLock::new();
+
+/// Sets the panel's own words once, before it is first drawn; false if
+/// they were set (or used) already.
+pub fn set_labels(labels: Labels) -> bool {
+    LABELS.set(labels).is_ok()
+}
+
+pub(crate) fn labels() -> &'static Labels {
+    LABELS.get_or_init(Labels::default)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingsView {
     pub version: String,
