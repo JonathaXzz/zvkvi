@@ -1,5 +1,7 @@
 export type Values = Record<string, string>
 export type Language =
+  | 'auto'
+  | 'ar'
   | 'en'
   | 'zh-CN'
   | 'zh-TW'
@@ -11,16 +13,17 @@ export type Language =
   | 'it'
   | 'pl'
   | 'tr'
+  | 'ja'
   | 'ko'
-export type Tab = 'Play' | 'Setup' | 'Settings' | 'Mods' | 'Runtimes' | 'Console'
+export type Tab = 'Play' | 'Settings' | 'Saves' | 'Mods' | 'System' | 'Logs'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
-export type SettingsTab = 'graphics' | 'upscaling' | 'keybinds' | 'game' | 'advanced'
+export type SettingsTab = 'graphics' | 'display' | 'controls' | 'game' | 'launcher' | 'advanced' | 'experimental' | 'keybinds' | 'version'
 export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
 export type PromptStyle = 'auto' | 'keys' | 'xbox' | 'playstation'
 export type AutoCenterMode = 'auto' | 'off' | 'on'
-export type LogFilter = 'all' | 'game' | 'shaders'
-export type PresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk' | 'ink'
-export type BackendPresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk'
+export type LogFilter = 'all' | 'game' | 'shaders' | 'launcher' | 'problems'
+export type BackendPresetId = 'ember' | 'obsidian' | 'paper' | 'vice' | 'ocean' | 'leonida' | 'zinc' | 'chalk'
+export type PresetId = BackendPresetId | 'ink'
 
 export interface Paths {
   gameDir: string
@@ -29,6 +32,7 @@ export interface Paths {
   cacheDir: string
   bindings: string
   shaderReplace: string
+  modsDir: string
 }
 
 export interface LaunchOptions {
@@ -45,18 +49,22 @@ export interface LaunchOptions {
   rt: string
   mipBias: number | null
   subrenderWorkers: number
-  pipelineWorkers: number | null
   lazyPipelines: boolean
+  prepareMode: 'full' | 'fast'
   perfOverlay: boolean
   hidePipelineBanner: boolean
   autoMinimize: boolean
+  autoRuntimes: boolean
   gameLanguage: string
-  overlayLanguage: string
   ultrawide: boolean
+  disableNativeMods: boolean
   allowTearing: boolean
   vsync: boolean
   asyncCompute: boolean
   weatherFix: boolean
+  rainFix: boolean
+  gpuCrashDiagnostics: boolean
+  dsInput: 'auto' | 'native' | 'sdl'
   dsTriggers: boolean
   dsTriggerStrength: string
   dsLightbar: string
@@ -64,16 +72,13 @@ export interface LaunchOptions {
   dstorageCacheGb: number | null
   useMfgUnlocker: boolean
   mfgUnlocker: string
+  pipelineWorkers: number | null
+  overlayLanguage: string
   diagnosticMode: boolean
   cpuOptimized: boolean
   graphicsPreset: string
   graphicsOverride: boolean
   customEnv: Values
-}
-
-export interface Theme {
-  preset: string
-  colors: Values
 }
 
 export interface ScriptHookConfig {
@@ -86,16 +91,6 @@ export interface ModsConfig {
   scriptHooks: ScriptHookConfig[]
 }
 
-export interface ModEntry {
-  fileName: string
-  name: string
-  ext: string
-  enabled: boolean
-  size: number
-  path: string
-  hostedByVicehook: boolean
-}
-
 export interface ScriptHookEntry {
   name: string
   path: string
@@ -105,31 +100,7 @@ export interface ScriptHookEntry {
   size: number
 }
 
-export interface ModsPayload {
-  modsDir: string
-  modsEnabled: boolean
-  mods: ModEntry[]
-  scriptHooks: ScriptHookEntry[]
-}
-
-export interface Config {
-  paths: Paths
-  launch: LaunchOptions
-  theme: Theme
-  mods: ModsConfig
-  language: Language
-}
-
-export interface Definition {
-  key: string
-  label: string
-  description: string
-  choices: string[]
-  defaultDetail: string | null
-  advanced: boolean
-  launchOnly: boolean
-}
-
+/** A hardware-gated graphics tier (`presets.rs`). */
 export interface TierSpec {
   id: string
   label: string
@@ -148,13 +119,104 @@ export interface PresetApplyReply {
   settings: Values
 }
 
+/** The CPU as the game sizes its compile workers by (`larp_core::cpu`). */
+export interface CpuInfo {
+  name: string | null
+  /** Core design (`Zen4`, `AlderLake`, `Unknown`). */
+  arch: string
+  pCores: number
+  eCores: number
+  threads: number
+  /** Throughput in Zen 3 core equivalents. */
+  compute: number
+  tier: 'low' | 'mid' | 'high' | 'enthusiast'
+}
+
+export interface Theme {
+  preset: string
+  colors: Values
+}
+
+export interface LinuxOptions {
+  runner: 'proton' | 'wine'
+  proton: string
+  wine: string
+  protonPrefix: string
+  winePrefix: string
+  fsr: string
+  gameFile: string
+  automatic?: Partial<Record<'gameDir' | 'dataDir' | 'cacheDir', string>>
+  pins: Partial<Record<'frame_rate' | 'display_mode' | 'upscaler' | 'upscaler_mode' | 'frame_generation', string>>
+}
+
+export interface PlatformFacts {
+  updateMode: 'automatic' | 'manual'
+  archive: string
+  profile: boolean
+  agility: boolean
+  shortcut: boolean
+  requiredChecks: string[]
+  actions: string[]
+  runtimeDir: string | null
+  core: string
+  shaderDir: string | null
+  dataDir: string
+  cacheDir: string
+  logs: string
+  runnerChoices: LinuxOptions['runner'][]
+  defaultPins: LinuxOptions['pins']
+  pickers: [string, 'directory' | 'fileOrDirectory' | 'file' | 'exe'][]
+  prefixes: [string, string] | null
+  importPath: string | null
+  keyHints: [string, string][]
+  messages: [string, string][]
+}
+
+export interface Config {
+  linux?: LinuxOptions
+  rememberWindowState: boolean
+  paths: Paths
+  launch: LaunchOptions
+  activeProfile: string
+  profiles: Record<string, { launch: LaunchOptions; settings: Values }>
+  theme: Theme
+  mods: ModsConfig
+  language: Language
+}
+
+export interface Definition {
+  key: string
+  label: string
+  description: string
+  choices: string[]
+  defaultDetail: string | null
+  advanced: boolean
+  launchOnly: boolean
+}
+
+export interface CoreMismatch {
+  launcherBuild: string
+  selectedBuild: string
+  selected: string
+  bundled: string | null
+}
+
+export interface RuntimeStatus {
+  packages: Package[]
+  mismatch: CoreMismatch | null
+}
+
 export interface Bootstrap {
+  platform: PlatformFacts
+  startupStatus: import('./api/diagnostics').DiagnosticStatus | null
+  firstRun: boolean
   appVersion: string
+  systemLanguage: string | null
   config: Config
   configPath: string
   defaultLaunch: LaunchOptions
+  singleKeyActions: string[]
   definitions: Definition[]
-  hardware: Hardware
   presets: TierSpec[]
   notice: string | null
 }
@@ -180,32 +242,25 @@ export interface UpdateProgress {
 }
 
 export interface Hardware {
+  displayWidth?: number
+  displayHeight?: number
+  arch: 'turing' | 'ampere' | 'ada' | 'blackwell' | 'rdna2' | 'rdna3' | 'rdna4' | 'arc' | 'unknown'
   gpu: string | null
   vendorId: number | null
-  /** An AMD RX 9000 (RDNA 4) card: the memory tuning is on by default. */
-  rdna4: boolean
   vramBytes: number | null
-  ramBytes: number | null
-  amdDriver: string | null
-  amdDriverOk: boolean
-  minAmdDriver: string
-  maxPreset: string
+  driverVersion?: string
+  additionalAdapters?: { gpu: string, vramBytes: number, driverVersion?: string }[]
   logicalCores: number
-  cpu: CpuInfo
   os: string
-}
-
-/** The CPU as the game sizes its compile workers by (`larp_core::cpu`). */
-export interface CpuInfo {
-  name: string | null
-  /** Core design (`Zen4`, `AlderLake`, `Unknown`). */
-  arch: string
-  pCores: number
-  eCores: number
-  threads: number
-  /** Throughput in Zen 3 core equivalents. */
-  compute: number
-  tier: 'low' | 'mid' | 'high' | 'enthusiast'
+  /** An AMD RX 9000 (RDNA 4) card: the memory tuning is on by default. */
+  rdna4?: boolean
+  ramBytes?: number | null
+  amdDriver?: string | null
+  amdDriverOk?: boolean
+  minAmdDriver?: string
+  /** The highest hardware-gated graphics tier this PC unlocks. */
+  maxPreset?: string
+  cpu?: CpuInfo
 }
 
 export interface ProcessStatus {
@@ -215,16 +270,13 @@ export interface ProcessStatus {
   done: number | null
   total: number | null
   failed: boolean
+  cancelled: boolean
+  startupError: 'agility' | 'gameBuild' | 'enhancedBarriers' | { d3d12: number } | null
 }
 
 export interface LogLine {
   source: string
   text: string
-}
-
-export interface StoredLogLine extends LogLine {
-  category: 'game' | 'shaders'
-  timestamp: string
 }
 
 export interface Package {
@@ -245,24 +297,21 @@ export interface RuntimeProgress {
 }
 
 export interface PathCheckState {
+  version?: string
   state: 'ok' | 'missing' | 'optional' | 'error'
   detail: string
-}
-
-export interface ShaderStats {
-  translated: number | null
-  total: number | null
-  cached: number | null
-  pipelines: number | null
 }
 
 export interface LiveTelemetry {
   startedAt: number | null
   fps: number | null
   frameMs: number | null
+  hasIntervalTotal?: boolean
 }
 
 export interface Bindings {
+  /** bindings.ini `Enabled`; false when the user turned VODKA's mouse & keyboard off (e.g. for TrueKeys). Not editable in the UI, only round-tripped. */
+  enabled: boolean
   sensitivity: number
   nativeAim: boolean
   aimSensitivity: number
@@ -272,15 +321,16 @@ export interface Bindings {
   keyboardDriving: boolean
   vehicleAutoCenter: AutoCenterMode
   nativeActions: boolean
+  autoPadLayout: boolean
   wheelWeaponSwitch: boolean
   sprintMode: SprintMode
   keys: Record<string, string[]>
 }
 
 export interface BindingsPayload {
-  path: string
-  exists: boolean
-  bindings: Bindings
+  source: { path: string; digest: string | null }
+  bindings: Bindings | null
+  error: string | null
 }
 
 export interface SetupCheck {
@@ -291,6 +341,42 @@ export interface SetupCheck {
   fix?: string | null
   admin: boolean
   reboot: boolean
+  /** Label of a button that opens the exact preview of a reversible change. */
+  review?: string | null
+  /** VODKA's earlier change is still in place and can be undone. */
+  restore?: boolean
+  /** A change waits for a restart of Windows. */
+  pendingRestart?: boolean
+  /** Key of the manual steps for this row. */
+  guide?: string | null
+}
+
+export interface PagefilePreview {
+  token: string
+  kind: 'append' | 'convert' | 'restore'
+  target: string
+  targetFreeGb: string | null
+  /** `null`: the registry value does not exist. */
+  before: string[] | null
+  after: string[] | null
+  changed: number[]
+  notes: string[]
+}
+
+export interface DxrPreview {
+  token: string
+  kind: 'apply' | 'restore'
+  app: string
+  exe: string
+  profile: string
+  prior: 'localOff' | 'inherited'
+}
+
+export type SetupPreview = PagefilePreview | DxrPreview
+
+export interface SetupOutcome {
+  outcome: string
+  code: number | null
 }
 
 export interface SaveSource {
