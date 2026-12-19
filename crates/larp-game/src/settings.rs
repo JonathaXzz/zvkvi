@@ -61,6 +61,8 @@ pub enum Target {
     NeuralRenderingScale,
     /// Frames rebuilt after each one its network runs on: 0 to 3.
     NeuralReuse,
+    /// One of the network's look controls (`larp_gpu::nr::Look`), each frame's.
+    NeuralLook(NeuralLook),
     /// The pictures frame generation makes to each of the title's frames
     /// (`larp_gpu::dlssfg`): 0 none, 1 to 3.
     FrameGeneration,
@@ -114,6 +116,19 @@ pub enum Target {
     PerfAlerts,
 }
 
+/// One of neural rendering's look controls ([`Target::NeuralLook`]), as DLSSNR-AMD's own
+/// menu names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NeuralLook {
+    /// Standard, Natural or Cinematic.
+    Style,
+    Intensity,
+    LocalStructure,
+    LocalTone,
+    SkinStructure,
+    AutomaticMask,
+}
+
 /// One of the pad's sticks ([`Target::StickSensitivity`], [`Target::StickCurve`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stick {
@@ -135,6 +150,12 @@ impl Target {
             Target::NeuralRendering => Some("off"),
             Target::NeuralRenderingScale => Some("100%"),
             Target::NeuralReuse => Some("off"),
+            Target::NeuralLook(look) => Some(match look {
+                NeuralLook::Style => "standard",
+                NeuralLook::Intensity | NeuralLook::LocalStructure | NeuralLook::LocalTone => "1.0",
+                NeuralLook::SkinStructure => "-1 (as the rest)",
+                NeuralLook::AutomaticMask => "off",
+            }),
             Target::Sharpener => Some("rcas"),
             Target::FsrVersion => Some("4 on RX 9000 cards, else 3.1"),
             Target::Reflex => Some("on"),
@@ -179,6 +200,7 @@ impl Target {
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
             | Target::NeuralReuse
+            | Target::NeuralLook(_)
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
@@ -390,6 +412,18 @@ const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
 const PANEL_SCALES: &[Choice] = &[c("75%", 0.75), c("100%", 1.0), c("125%", 1.25), c("150%", 1.50), c("200%", 2.0)];
 /// `perf_alerts`, in the order the launcher and F10 offer them.
 const PERF_ALERTS: &[Choice] = &[c("auto", 1.0), c("always", 2.0), c("off", 0.0)];
+/// Neural rendering's look strengths ([`NeuralLook`]): 0 to 2, 1 the network's own.
+const NEURAL_STRENGTHS: &[Choice] = &[
+    c("0", 0.0),
+    c("0.25", 0.25),
+    c("0.5", 0.5),
+    c("0.75", 0.75),
+    c("1.0", 1.0),
+    c("1.25", 1.25),
+    c("1.5", 1.5),
+    c("1.75", 1.75),
+    c("2.0", 2.0),
+];
 /// The title's quality levels (its enum table 0x146D70D18 also has
 /// Custom 4 and Special 5, which are not offered).
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
@@ -711,10 +745,70 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_NEURAL_REUSE"),
     },
     Setting {
+        key: "neural_style",
+        page: Page::Picture,
+        label: "Neural Rendering style",
+        about: "The network's look: Standard, Natural (softer grade) or Cinematic (filmic grade). Changes at once.",
+        target: Target::NeuralLook(NeuralLook::Style),
+        choices: &[c("standard", 0.0), c("natural", 1.0), c("cinematic", 2.0)],
+        when: When::Now,
+        env: Some("LARP_NEURAL_STYLE"),
+    },
+    Setting {
+        key: "neural_intensity",
+        page: Page::Picture,
+        label: "Neural Rendering intensity",
+        about: "How strongly the network's enhancement is applied: 0 none, 1 the network's own, 2 twice as strong.",
+        target: Target::NeuralLook(NeuralLook::Intensity),
+        choices: NEURAL_STRENGTHS,
+        when: When::Now,
+        env: Some("LARP_NEURAL_INTENSITY"),
+    },
+    Setting {
+        key: "neural_local_structure",
+        page: Page::Picture,
+        label: "Neural Rendering local structure",
+        about: "Fine surface detail the network adds: lower is smoother, higher is more detailed.",
+        target: Target::NeuralLook(NeuralLook::LocalStructure),
+        choices: NEURAL_STRENGTHS,
+        when: When::Now,
+        env: Some("LARP_NEURAL_LOCAL_STRUCTURE"),
+    },
+    Setting {
+        key: "neural_local_tone",
+        page: Page::Picture,
+        label: "Neural Rendering local tone",
+        about: "Local contrast and light the network adds: lower is flatter, higher is more contrasted.",
+        target: Target::NeuralLook(NeuralLook::LocalTone),
+        choices: NEURAL_STRENGTHS,
+        when: When::Now,
+        env: Some("LARP_NEURAL_LOCAL_TONE"),
+    },
+    Setting {
+        key: "neural_auto_mask",
+        page: Page::Picture,
+        label: "Neural Rendering skin mask",
+        about: "Finds skin and treats it on its own, so faces can keep their own structure (see the skin structure).",
+        target: Target::NeuralLook(NeuralLook::AutomaticMask),
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("LARP_NEURAL_AUTO_MASK"),
+    },
+    Setting {
+        key: "neural_skin_structure",
+        page: Page::Picture,
+        label: "Neural Rendering skin structure",
+        about: "Structure on skin, with the skin mask on: -1 as the rest of the picture, 0 smooth, 1 most detail.",
+        target: Target::NeuralLook(NeuralLook::SkinStructure),
+        choices: &[c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0)],
+        when: When::Now,
+        env: Some("LARP_NEURAL_SKIN_STRUCTURE"),
+    },
+    Setting {
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
-        about: "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR is 2x; XeSS is 2x on NVIDIA/AMD and up to 4x on Intel Arc). Needs DLSS, FSR or XeSS upscaling.",
+        about: "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR is 2x; XeSS is 2x to 4x, on NVIDIA/AMD with libxess_fg.dll 1.3.1.78 from XeSS SDK 3.0.2; while XeSS generates, the count changes at once). Needs DLSS, FSR or XeSS upscaling.",
         target: Target::FrameGeneration,
         choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0)],
         when: When::Now,
@@ -724,7 +818,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card), or Intel XeSS (2x on NVIDIA/AMD, 2x-4x on Intel Arc; libxess_fg.dll + libxell.dll in xess\\ beside vodka.exe; takes effect on restart).",
+        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card), or Intel XeSS (2x-4x, on NVIDIA/AMD with libxess_fg.dll 1.3.1.78; libxess_fg.dll + libxell.dll in xess\\ beside vodka.exe; takes effect on restart).",
         target: Target::FrameGenerator,
         choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
         when: When::Now,

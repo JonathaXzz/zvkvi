@@ -321,10 +321,6 @@ function isNvidiaGpu(): boolean {
   return Boolean(hardware?.gpu && /nvidia|geforce|rtx|gtx/i.test(hardware.gpu))
 }
 
-function isIntelGpu(): boolean {
-  return Boolean(hardware?.gpu && /\bintel\b|\barc\b/i.test(hardware.gpu))
-}
-
 /** The frame generator a launch uses: Auto is DLSS on NVIDIA, else XeSS (FSR when XeSS's files are missing). */
 function effectiveFrameGenerator(): string {
   const gen = settingValue('frame_generator')
@@ -334,12 +330,9 @@ function effectiveFrameGenerator(): string {
 
 function frameGenerationOptions(): SegmentedOption[] {
   const gen = effectiveFrameGenerator()
-  const xessNonIntel = gen === 'xess' && !isIntelGpu()
-  const fsrOnly2x = gen === 'fsr'
-  if (!xessNonIntel && !fsrOnly2x) return segmentedTitleControls.frame_generation
-  const reason = fsrOnly2x
-    ? 'FSR Frame Generation supports 2× only.'
-    : 'Intel XeSS Frame Generation runs at 2× on NVIDIA/AMD GPUs (3×/4× require Intel Arc).'
+  // XeSS: 2×–4× on any card (off Intel Arc, by the core's unlock of libxess_fg 1.3.1.78).
+  if (gen !== 'fsr') return segmentedTitleControls.frame_generation
+  const reason = 'FSR Frame Generation supports 2× only.'
   return segmentedTitleControls.frame_generation.map(opt =>
     opt.value === '3x' || opt.value === '4x' ? { ...opt, disabled: true, title: reason } : opt,
   )
@@ -904,8 +897,8 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
   else values[key] = nextValue
   pendingSettingWrites[key] = nextValue
 
-  // Clamp 3x/4x down to 2x when switching to a generator that caps this GPU at 2x.
-  if (key === 'frame_generator' && (nextValue === 'fsr' || (nextValue === 'xess' && !isIntelGpu()))) {
+  // Clamp 3x/4x down to 2x when switching to a generator that caps it at 2x.
+  if (key === 'frame_generator' && nextValue === 'fsr') {
     const fg = settingValue('frame_generation')
     if (fg === '3x' || fg === '4x') {
       values.frame_generation = '2x'
@@ -1605,8 +1598,8 @@ function renderQuickGraphicsInner(): string {
       )}
       ${row(
         t('Frame generation'),
-        !fgOff && gen === 'xess' && !isIntelGpu()
-          ? 'Intel XeSS runs at 2× on NVIDIA/AMD (3×/4× require Intel Arc).'
+        !fgOff && gen === 'xess'
+          ? 'Intel XeSS generates 2×–4×; while it runs, F10 switches 2×, 3×, 4× or Off at once.'
           : !fgOff && gen === 'fsr'
             ? 'AMD FSR inserts 1 generated frame (2×) on any GPU.'
             : 'Inserts generated frames between rendered ones.',

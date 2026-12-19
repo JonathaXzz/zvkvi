@@ -331,14 +331,14 @@ pub(crate) fn asked_xess_multiplier() -> u32 {
 pub fn status() -> String {
     if crate::xefg::presents() {
         let cap_note = match crate::xefg::capped() {
-            Some((req, cap)) => format!(" ({req}x requested; Intel caps XeSS FG at {cap}x on non-Intel GPUs — 3x/4x require Intel Arc)"),
+            Some((req, cap)) => format!(" ({req}x requested; this libxess_fg caps it at {cap}x: 3x/4x off Intel Arc need libxess_fg.dll 1.3.1.78, XeSS SDK 3.0.2)"),
             None => String::new(),
         };
         return match crate::xefg::status() {
             Some((version, shown)) => {
-                format!("Intel XeSS {version} {shown}x generates (chosen at startup){cap_note}; these entries count in a run without it.")
+                format!("Intel XeSS {version} {shown}x generates (2x, 3x, 4x or Off here, at once){cap_note}; these entries count in a run without it.")
             }
-            None => format!("Intel XeSS frame generation is on (chosen at startup){cap_note}, waiting for the upscaler's frames; these entries count in a run without it."),
+            None => format!("Intel XeSS frame generation is on (2x, 3x, 4x or Off here, at once){cap_note}, waiting for the upscaler's frames; these entries count in a run without it."),
         };
     }
     let asked = asked();
