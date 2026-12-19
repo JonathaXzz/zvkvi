@@ -86,6 +86,16 @@ mod tests {
     }
 
     #[test]
+    fn a_120_fps_cap_is_paced_as_it_is() {
+        let tick = Duration::from_micros(8_333);
+        let mut c = Cadence::default();
+        for _ in 0..20 {
+            assert_eq!(c.observe(tick), Some(tick));
+        }
+        assert_eq!(clamp_step(tick), tick);
+    }
+
+    #[test]
     fn timing_bounds_match_low_fps() {
         assert_eq!(clamp_step(ms(1)), ms(4));
         assert_eq!(clamp_step(ms(100)), ms(100));

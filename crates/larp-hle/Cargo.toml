@@ -16,6 +16,7 @@ larp-formats.workspace = true
 larp-game.workspace = true
 larp-deflate.workspace = true
 larp-opus.workspace = true
+larp-overlay = { path = "../larp-overlay" }
 opus-pure.workspace = true
 zlib-rs.workspace = true
 blake3.workspace = true

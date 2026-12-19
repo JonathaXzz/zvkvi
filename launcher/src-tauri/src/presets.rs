@@ -1,8 +1,13 @@
 use serde::Serialize;
 
+use std::path::Path;
+
+use anyhow::Result;
+
 use crate::{
-    config::LaunchOptions,
-    settings::{DEFAULT, SETTINGS, Values},
+    config::{self, Config, LaunchOptions},
+    hardware::Hardware,
+    settings::{self, DEFAULT, SETTINGS, Values},
 };
 
 /// Minimum required AMD Adrenalin driver version (matches the verified baseline PC).
@@ -226,18 +231,64 @@ pub fn enforced_settings(tier: Tier) -> Values {
     values
 }
 
+/// The highest tier `hw` unlocks.
+pub fn max_tier(hw: &Hardware) -> Tier {
+    Tier::from_id(&hw.rdna.max_preset).unwrap_or(Tier::Low)
+}
+
+/// Unless Override is on, holds the launch options and settings.ini to the
+/// selected tier (clamped to what `hw` unlocks), saving what changed.
+pub fn enforce(base: &Path, config: &mut Config, hw: &Hardware) {
+    if config.launch.graphics_override {
+        return;
+    }
+    let tier = resolve_tier(&config.launch.graphics_preset, max_tier(hw), false);
+    let before = config.clone();
+    apply_to_launch(tier, &mut config.launch);
+    if *config != before {
+        let _ = config.save(base);
+    }
+    if let Ok(dir) = config::data_dir(&config.paths.data_dir) {
+        let _ = settings::save(&dir, &enforced_settings(tier));
+    }
+}
+
+/// Selects `preset`, or turns Override on or off. With Override on and
+/// `apply_values` off the player's current values stay.
+pub fn apply(
+    base: &Path,
+    mut config: Config,
+    hw: &Hardware,
+    preset: &str,
+    override_enabled: bool,
+    apply_values: bool,
+) -> Result<(Config, Values)> {
+    let tier = resolve_tier(preset, max_tier(hw), override_enabled);
+    config.launch.graphics_override = override_enabled;
+    config.launch.graphics_preset = tier.id().to_owned();
+    let write = !override_enabled || apply_values;
+    if write {
+        apply_to_launch(tier, &mut config.launch);
+    }
+    config.save(base)?;
+    let values = match config::data_dir(&config.paths.data_dir) {
+        Ok(dir) if write => settings::save(&dir, &enforced_settings(tier))?,
+        Ok(dir) => settings::load(&dir)?,
+        Err(_) => enforced_settings(tier),
+    };
+    Ok((config, values))
+}
+
 /// Parses an AMD Adrenalin version string such as `"26.11.2"` or `"26.11.2.1"` into `(major, minor, patch)`.
 pub fn parse_amd_driver_version(raw: &str) -> Option<(u32, u32, u32)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let mut nums = trimmed
-        .split('.')
-        .map(|part| {
-            let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
-            digits.parse::<u32>().ok()
-        });
+    let mut nums = trimmed.split('.').map(|part| {
+        let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+        digits.parse::<u32>().ok()
+    });
     let major = nums.next()??;
     let minor = nums.next()??;
     let patch = nums.next().flatten().unwrap_or(0);
@@ -296,11 +347,20 @@ mod tests {
         let vals = enforced_settings(Tier::Ultra);
         assert_eq!(vals.get("frame_rate").map(String::as_str), Some("60"));
         assert_eq!(vals.get("upscaler").map(String::as_str), Some("fsr"));
-        assert_eq!(vals.get("upscaler_mode").map(String::as_str), Some("quality"));
+        assert_eq!(
+            vals.get("upscaler_mode").map(String::as_str),
+            Some("quality")
+        );
         assert_eq!(vals.get("frame_generation").map(String::as_str), Some("2x"));
-        assert_eq!(vals.get("frame_generator").map(String::as_str), Some(DEFAULT));
+        assert_eq!(
+            vals.get("frame_generator").map(String::as_str),
+            Some(DEFAULT)
+        );
         assert_eq!(vals.get("anti_lag").map(String::as_str), Some("off"));
         assert_eq!(vals.get("reflex").map(String::as_str), Some("off"));
-        assert_eq!(vals.get("texture_detail").map(String::as_str), Some("default"));
+        assert_eq!(
+            vals.get("texture_detail").map(String::as_str),
+            Some("default")
+        );
     }
 }

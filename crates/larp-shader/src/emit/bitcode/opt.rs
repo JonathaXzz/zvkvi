@@ -757,6 +757,13 @@ impl Module {
         if passes & (LOADS | DEAD) == (LOADS | DEAD) {
             self.narrow_raw_loads();
         }
+        // Diamond folding and the late merges can leave a branch on a fresh
+        // negation, which RDNA's compiler can take the wrong way (black
+        // terrain): made plain again before the dead code goes, so the xor
+        // goes with it (upstream vodka #3969).
+        if passes & FOLD != 0 && !self.blocks.is_empty() {
+            self.branch_on_plain_conditions();
+        }
         if passes & DEAD != 0 {
             self.drop_dead();
             self.dedup_barriers();
@@ -5078,7 +5085,10 @@ impl Module {
                 continue;
             }
             let mut plain = false;
-            while let Some(x) = self.bool_not(c) {
+            // At most 64 steps: an unreachable block can define a value by
+            // itself (`x = xor x, true`), which would loop for ever.
+            for _ in 0..64 {
+                let Some(x) = self.bool_not(c) else { break };
                 c = x;
                 std::mem::swap(&mut t, &mut f);
                 plain = true;

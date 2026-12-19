@@ -143,6 +143,10 @@ pub fn version() -> Option<String> {
 struct Runtime {
     /// One caller at a time (`crate::ffx::Api`).
     context: Mutex<ffx::Context>,
+    /// A dispatch of the title's failed or recorded nothing since the last
+    /// that ran: the next one resets the history, as the frames between are
+    /// not in it (from upstream vodka).
+    gap: AtomicBool,
 }
 
 // SAFETY: the runtime's handle, used under its lock.
@@ -378,7 +382,7 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
         "FSR: the title's upscaler context made"
     );
     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = running;
-    (Context { runtime: Some(Arc::new(Runtime { context: Mutex::new(context) })) }, ffx::OK)
+    (Context { runtime: Some(Arc::new(Runtime { context: Mutex::new(context), gap: AtomicBool::new(false) })) }, ffx::OK)
 }
 
 /// `ffxQuery` on an FSR context: the jitter phase count, jitter offset and
@@ -421,6 +425,18 @@ pub(crate) fn legacy_state(state: u32) -> u32 {
         (1 << 0, 0),      // common
     ];
     MAP.iter().filter(|(bit, _)| state & bit != 0).fold(0, |s, (_, legacy)| s | legacy)
+}
+
+/// FSR's own RCAS strength for a dispatch, and our scratch target when NIS
+/// sharpens FSR's picture instead ([`crate::sharpen`]): FSR's RCAS is then
+/// off, so the picture is never sharpened twice. FSR keeps its RCAS for RCAS
+/// and CAS, and when NIS cannot prepare its target; a pass that is off is
+/// never redirected.
+fn fsr_sharpening<T>(mode: crate::sharpen::Mode, strength: f32, prepare: impl FnOnce() -> Option<T>) -> (f32, Option<T>) {
+    if mode == crate::sharpen::Mode::Nis && strength > 0.0 && let Some(target) = prepare() {
+        return (0.0, Some(target));
+    }
+    (strength, None)
 }
 
 fn once_failed(what: &str, result: u32) {
@@ -476,8 +492,10 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
         }
         let missing: Vec<usize> = REQUIRED.into_iter().chain([OUTPUT]).filter(|&i| host[i].is_none()).collect();
         let mut result = None;
+        let reset = title.reset != 0 || runtime.gap.load(Relaxed);
         if missing.is_empty() {
             let mut d = title;
+            d.reset = u8::from(reset);
             d.header.next = std::ptr::null_mut();
             d.command_list = list.list.as_raw();
             for (i, resource) in d.resources.iter_mut().enumerate() {
@@ -487,7 +505,18 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                     None => ffx::Resource::NONE,
                 };
             }
-            let sharpness = crate::sharpen::strength();
+            let output = host[OUTPUT].map_or(std::ptr::null_mut(), |r| r.as_raw());
+            let hdr = ctx_flags & HDR != 0;
+            let mode = crate::sharpen::mode();
+            let strength = crate::sharpen::strength();
+            let (sharpness, nis) =
+                fsr_sharpening(mode, strength, || crate::sharpen::prepare_target(output, hdr, strength, mode));
+            if let Some((src, _, _)) = &nis {
+                // FSR writes into our scratch target, NIS from it into the
+                // output. Kept alive with the list even if FSR fails.
+                list.keep(src);
+                d.resources[OUTPUT] = ffx::resource(src, ffx::STATE_UNORDERED_ACCESS);
+            }
             d.sharpen = u8::from(sharpness > 0.0);
             d.sharpness = sharpness;
             let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
@@ -495,6 +524,14 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             // host resources.
             result = Some(unsafe { (api.dispatch)(&mut *context, &d.header) });
             drop(context);
+            runtime.gap.store(result != Some(ffx::OK), Relaxed);
+            // The output is written while it is still in the dispatch's
+            // state (before the moves below are undone).
+            if result == Some(ffx::OK)
+                && let Some((src, strength, mode)) = &nis
+            {
+                crate::sharpen::record_from(list, state, src, output, hdr, *strength, *mode);
+            }
             if result == Some(ffx::OK) {
                 let raw = |i: usize| host[i].map_or(std::ptr::null_mut(), |r| r.as_raw());
                 let stands = |i: usize| crate::nr::Named {
@@ -515,7 +552,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                         upscale: title.upscale,
                         vectors_scale: title.vectors_scale,
                         pre_exposure: title.pre_exposure,
-                        reset: title.reset != 0,
+                        reset,
                         hdr: ctx_flags & HDR != 0,
                         auto_exposure: ctx_flags & AUTO_EXPOSURE != 0,
                         depth_inverted: ctx_flags & DEPTH_INVERTED != 0,
@@ -525,6 +562,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             }
         } else {
             SKIPPED.fetch_add(1, Relaxed);
+            runtime.gap.store(true, Relaxed);
             static SAID: AtomicBool = AtomicBool::new(false);
             if !SAID.swap(true, Relaxed) {
                 tracing::warn!(
@@ -560,7 +598,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                 upscale: title.upscale,
                 vectors_scale: title.vectors_scale,
                 jitter: title.jitter,
-                reset: title.reset != 0,
+                reset,
                 planes: title.planes,
                 fov: title.fov,
                 depth_inverted: ctx_flags & DEPTH_INVERTED != 0,
@@ -571,6 +609,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
     });
     if !ran {
         SKIPPED.fetch_add(1, Relaxed);
+        runtime.gap.store(true, Relaxed);
     }
     code
 }
@@ -594,6 +633,17 @@ pub(crate) fn report(frames: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fsr_sharpening_redirects_only_ready_nis_and_never_double_sharpens() {
+        use crate::sharpen::Mode;
+        for mode in [Mode::Rcas, Mode::Cas] {
+            assert_eq!(fsr_sharpening(mode, 0.5, || panic!()), (0.5, None::<()>));
+        }
+        assert_eq!(fsr_sharpening(Mode::Nis, 0.0, || panic!()), (0.0, None::<()>));
+        assert_eq!(fsr_sharpening(Mode::Nis, 0.5, || None::<()>), (0.5, None));
+        assert_eq!(fsr_sharpening(Mode::Nis, 0.5, || Some(())), (0.0, Some(())));
+    }
 
     fn offered() -> Vec<(u64, String)> {
         vec![(1, "4.1.2".to_owned()), (2, "3.1.6".to_owned()), (3, "2.3.4".to_owned()), (4, "3.1.10".to_owned())]

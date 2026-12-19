@@ -47,7 +47,11 @@ pub fn zip_logs(base: &Path, root: &Path, config: &Config) -> Result<PathBuf> {
         env!("CARGO_PKG_VERSION"),
         env!("VODKA_BUILD_ID")
     );
-    for line in probe.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("desktop=")) {
+    for line in probe
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("desktop="))
+    {
         if let Some((key, value)) = line.split_once('=') {
             specs.push_str(&format!("{key}: {value}\n"));
         }
@@ -60,7 +64,10 @@ pub fn zip_logs(base: &Path, root: &Path, config: &Config) -> Result<PathBuf> {
         crate::cpu::runs_zen5(),
         config.launch.cpu_optimized
     ));
-    specs.push_str(&format!("diagnostic_mode: {}\n", config.launch.diagnostic_mode));
+    specs.push_str(&format!(
+        "diagnostic_mode: {}\n",
+        config.launch.diagnostic_mode
+    ));
 
     let logs = base.join("logs");
     let data = crate::config::data_dir(&config.paths.data_dir).ok();
@@ -69,7 +76,12 @@ pub fn zip_logs(base: &Path, root: &Path, config: &Config) -> Result<PathBuf> {
         ("launcher.log", logs.join("launcher.log")),
         ("launcher-config.json", base.join("launcher-config.json")),
     ];
-    let boot_dirs = [Some(logs.clone()), Some(root.to_owned()), title.clone(), data.clone()];
+    let boot_dirs = [
+        Some(logs.clone()),
+        Some(root.to_owned()),
+        title.clone(),
+        data.clone(),
+    ];
     if let Some(boot) = newest_boot_err(boot_dirs.iter().flatten()) {
         files.push(("boot.err", boot));
     }
@@ -86,7 +98,8 @@ pub fn zip_logs(base: &Path, root: &Path, config: &Config) -> Result<PathBuf> {
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let target = desktop.join(format!("vodka-rdna-logs-{stamp}.zip"));
-    let mut zip = ZipWriter::new(fs::File::create(&target).context("Creating the zip on the Desktop")?);
+    let mut zip =
+        ZipWriter::new(fs::File::create(&target).context("Creating the zip on the Desktop")?);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let mut included = Vec::new();
     for (name, path) in files {
@@ -95,7 +108,8 @@ pub fn zip_logs(base: &Path, root: &Path, config: &Config) -> Result<PathBuf> {
         };
         // The newest boot-*.err keeps its own name.
         let name = if name == "boot.err" {
-            path.file_name().map_or(name.to_owned(), |n| n.to_string_lossy().into_owned())
+            path.file_name()
+                .map_or(name.to_owned(), |n| n.to_string_lossy().into_owned())
         } else {
             name.to_owned()
         };
@@ -108,9 +122,10 @@ pub fn zip_logs(base: &Path, root: &Path, config: &Config) -> Result<PathBuf> {
         && meta.len() <= 32 << 20
         && let Ok(bytes) = fs::read(&dmp_path)
     {
-        let name = dmp_path
-            .file_name()
-            .map_or_else(|| "crash.dmp".to_owned(), |n| n.to_string_lossy().into_owned());
+        let name = dmp_path.file_name().map_or_else(
+            || "crash.dmp".to_owned(),
+            |n| n.to_string_lossy().into_owned(),
+        );
         zip.start_file(name.as_str(), options)?;
         zip.write_all(&bytes)?;
         included.push(name);
@@ -171,7 +186,11 @@ fn redact(text: &str, user: &str) -> String {
     while at < text.len() {
         let hit = needles
             .iter()
-            .filter_map(|needle| lower[at..].find(needle.as_str()).map(|i| (at + i, needle.len())))
+            .filter_map(|needle| {
+                lower[at..]
+                    .find(needle.as_str())
+                    .map(|i| (at + i, needle.len()))
+            })
             .min();
         let Some((start, len)) = hit else {
             break;

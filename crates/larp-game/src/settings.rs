@@ -38,14 +38,18 @@ pub enum Target {
     /// Native experimental Frame Warp & Async Reprojection (`larp_gpu::framewarp`):
     /// 0 off (default), 1 auto (NVIDIA Reflex 2 / Native), 2 nvidia, 3 native, 4 async.
     FrameWarp,
+    /// The most Frame Warp turns a frame, in degrees
+    /// (`larp_gpu::framewarp::set_reach`).
+    FrameWarpReach,
     /// What answers the title's upscaler (`larp_gpu::dlss`): 0 the
     /// title's own, 1 DLSS, 2 FSR.
     Upscaler,
     /// The upscaled picture's sharpening (`larp_gpu::sharpen`): 0 off
     /// to 1.
     Sharpening,
-    /// Which sharpening filter runs on DLSS output (`larp_gpu::sharpen`):
-    /// 0 AMD RCAS (default), 1 AMD CAS.
+    /// Which sharpening filter runs on the upscaled output
+    /// (`larp_gpu::sharpen`): 0 AMD RCAS (default), 1 AMD CAS, 2 NVIDIA NIS.
+    /// FSR keeps its own RCAS unless NIS is chosen.
     Sharpener,
     /// The FSR upscaler version (`larp_gpu::fsr::ask_version`): 4 or 3.1;
     /// by default FSR 4 on an RX 9000 card (RDNA 4), else FSR 3.1.
@@ -58,6 +62,8 @@ pub enum Target {
     NeuralRenderingScale,
     /// Frames rebuilt after each one its network runs on: 0 to 3.
     NeuralReuse,
+    /// One of the network's look controls (`larp_gpu::nr::Look`), each frame's.
+    NeuralLook(NeuralLook),
     /// The pictures frame generation makes to each of the title's frames
     /// (`larp_gpu::dlssfg`): 0 none, 1 to 3.
     FrameGeneration,
@@ -68,6 +74,8 @@ pub enum Target {
     TextureDetail,
     /// The title's first-person camera: 0 off, 1 on.
     FirstPerson,
+    /// Horizontal field of view in whole degrees at 16:9. Default leaves the camera alone.
+    FirstPersonFov,
     SwapFaceButtons,
     /// One of the title's screen effects ([`ScreenEffect`]): 0 left out, 1 kept (the
     /// title's own look).
@@ -81,6 +89,9 @@ pub enum Target {
     DisplayMode,
     /// HDR10 output (`larp_gpu::hdr::ask_hdr`): 0 off (SDR), 1 on (HDR10).
     Hdr,
+    /// Nits the title's interface planes and the layer's overlays are
+    /// shown at on an HDR10 output (`larp_gpu::hdr::ask_paper_white`).
+    HdrPaperWhite,
     /// Composite draw distance scale (`lod_scale`, `grass_lod`, and inverse
     /// `small_cull_threshold` for `< 100%`) applied dynamically to un-overridden fields.
     DrawScale,
@@ -88,6 +99,42 @@ pub enum Target {
     CrowdDensity,
     /// Live road & parked vehicle traffic density multiplier (`larp_hle::population`).
     TrafficDensity,
+    /// Live override of the launcher's Rain fix (`apps/larp` `rain.rs`); its
+    /// default follows `LARP_RAIN_FIX`.
+    RainFix,
+    /// How strong one of the pad's sticks is (`larp_hle` `gameinput::sticks`).
+    StickSensitivity(Stick),
+    /// How one of the pad's sticks answers small moves: 0 linear, 1 quadratic.
+    StickCurve(Stick),
+    /// The in-game overlays' own look (`larp_gpu::overlay`): the F9 panel's
+    /// size here (`panel_scale`); `larp_hle`'s settings add its corner, the
+    /// F10 menu's size and the overlays' opacity on the same target, told
+    /// apart by key.
+    PanelScale,
+    /// When the performance advisor shows alerts or its limiter bar
+    /// (`larp_gpu::overlay::advisor::Mode`): 0 off, 1 auto (problems only,
+    /// default), 2 always.
+    PerfAlerts,
+}
+
+/// One of neural rendering's look controls ([`Target::NeuralLook`]), as DLSSNR-AMD's own
+/// menu names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NeuralLook {
+    /// Standard, Natural or Cinematic.
+    Style,
+    Intensity,
+    LocalStructure,
+    LocalTone,
+    SkinStructure,
+    AutomaticMask,
+}
+
+/// One of the pad's sticks ([`Target::StickSensitivity`], [`Target::StickCurve`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stick {
+    Left,
+    Right,
 }
 
 impl Target {
@@ -104,19 +151,35 @@ impl Target {
             Target::NeuralRendering => Some("off"),
             Target::NeuralRenderingScale => Some("100%"),
             Target::NeuralReuse => Some("off"),
+            Target::NeuralLook(look) => Some(match look {
+                NeuralLook::Style => "standard",
+                NeuralLook::Intensity | NeuralLook::LocalStructure | NeuralLook::LocalTone => "1.0",
+                NeuralLook::SkinStructure => "-1 (as the rest)",
+                NeuralLook::AutomaticMask => "off",
+            }),
             Target::Sharpener => Some("rcas"),
             Target::FsrVersion => Some("4 on RX 9000 cards, else 3.1"),
             Target::Reflex => Some("on"),
             Target::AntiLag => Some("on"),
             Target::FrameWarp => Some("off"),
+            Target::FrameWarpReach => Some("1.9"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else XeSS where its files are there, else FSR"),
             Target::TextureDetail => Some("full"),
             Target::SwapFaceButtons | Target::FirstPerson => Some("off"),
+            Target::FirstPersonFov => Some("game"),
             Target::ScreenEffect(_) => Some("on"),
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
-            Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
+            Target::RainFix => Some("launcher"),
+            Target::HdrPaperWhite => Some("150"),
+            Target::StickCurve(_) => Some("linear"),
+            Target::DrawScale
+            | Target::CrowdDensity
+            | Target::TrafficDensity
+            | Target::StickSensitivity(_)
+            | Target::PanelScale => Some("100%"),
+            Target::PerfAlerts => Some("auto"),
         }
     }
 
@@ -129,6 +192,7 @@ impl Target {
             | Target::Reflex
             | Target::AntiLag
             | Target::FrameWarp
+            | Target::FrameWarpReach
             | Target::Upscaler
             | Target::Sharpening
             | Target::Sharpener
@@ -137,16 +201,24 @@ impl Target {
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
             | Target::NeuralReuse
+            | Target::NeuralLook(_)
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::SwapFaceButtons
             | Target::FirstPerson
+            | Target::FirstPersonFov
             | Target::ScreenEffect(_)
             | Target::DisplayMode
             | Target::Hdr
+            | Target::HdrPaperWhite
             | Target::CrowdDensity
-            | Target::TrafficDensity => false,
+            | Target::TrafficDensity
+            | Target::RainFix
+            | Target::StickSensitivity(_)
+            | Target::StickCurve(_)
+            | Target::PanelScale
+            | Target::PerfAlerts => false,
         }
     }
 }
@@ -301,9 +373,10 @@ pub struct Setting {
 }
 
 impl Setting {
-    /// Parsed and preserved in settings.ini, never listed by either settings UI.
+    /// Parsed and preserved in settings.ini, never listed by either settings UI:
+    /// Frame Warp and its reach (NVIDIA Reflex 2), kept off this AMD fork's pages.
     pub const fn ini_only(&self) -> bool {
-        matches!(self.target, Target::FrameWarp)
+        matches!(self.target, Target::FrameWarp | Target::FrameWarpReach)
     }
 
 
@@ -328,7 +401,30 @@ const fn c(text: &'static str, value: f64) -> Choice {
     Choice { text, value }
 }
 
+// Keep the INI text and the slider's numeric steps identical.
+macro_rules! numbers {
+    ($($angle:literal),+ $(,)?) => {
+        &[$(c(stringify!($angle), $angle as f64)),+]
+    };
+}
+
 const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
+/// `panel_scale`: the F9 panel's size.
+const PANEL_SCALES: &[Choice] = &[c("75%", 0.75), c("100%", 1.0), c("125%", 1.25), c("150%", 1.50), c("200%", 2.0)];
+/// `perf_alerts`, in the order the launcher and F10 offer them.
+const PERF_ALERTS: &[Choice] = &[c("auto", 1.0), c("always", 2.0), c("off", 0.0)];
+/// Neural rendering's look strengths ([`NeuralLook`]): 0 to 2, 1 the network's own.
+const NEURAL_STRENGTHS: &[Choice] = &[
+    c("0", 0.0),
+    c("0.25", 0.25),
+    c("0.5", 0.5),
+    c("0.75", 0.75),
+    c("1.0", 1.0),
+    c("1.25", 1.25),
+    c("1.5", 1.5),
+    c("1.75", 1.75),
+    c("2.0", 2.0),
+];
 /// The title's quality levels (its enum table 0x146D70D18 also has
 /// Custom 4 and Special 5, which are not offered).
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
@@ -359,6 +455,36 @@ const DENSITY_SCALE: &[Choice] = &[
     c("150%", 1.50),
 ];
 
+const STICK_SCALES: &[Choice] = &[
+    c("25%", 0.25),
+    c("50%", 0.50),
+    c("60%", 0.60),
+    c("70%", 0.70),
+    c("80%", 0.80),
+    c("90%", 0.90),
+    c("100%", 1.0),
+    c("110%", 1.10),
+    c("120%", 1.20),
+    c("130%", 1.30),
+    c("140%", 1.40),
+    c("150%", 1.50),
+    c("175%", 1.75),
+    c("200%", 2.0),
+];
+const STICK_CURVES: &[Choice] = &[c("linear", 0.0), c("quadratic", 1.0)];
+
+/// Nits for the title's HDR peak brightness.
+const HDR_PEAKS: &[Choice] = numbers![
+    400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900, 2000,
+    2500, 3000, 4000,
+];
+/// The title's 0 to 100 HDR sliders, in steps of 5.
+const HDR_LEVELS: &[Choice] = numbers![
+    0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100,
+];
+/// Nits for the interface's white on an HDR10 output (BT.2408 puts it at 203).
+const HDR_PAPER_WHITES: &[Choice] = numbers![80, 100, 120, 150, 180, 203, 250, 300, 400, 500];
+
 const fn field(at: usize, kind: Kind) -> Target {
     Target::Field { at, kind }
 }
@@ -379,8 +505,7 @@ const fn untested(
 /// the one given at the launch alone. Left out of the
 /// title's graphics, advanced graphics and video parts: what the layer's
 /// presentation decides on this host (adapter and output, the other
-/// resolutions, refresh rate, the window, triple buffering) and the HDR
-/// fields (the layer's swap chain is not an HDR one).
+/// resolutions, refresh rate, the window, triple buffering).
 pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "resolution",
@@ -438,6 +563,63 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Start("the title queries HDR capability once at startup"),
         env: Some("LARP_HDR"),
     },
+    // The title's HDR fields, in its graphics part beside gamma: the
+    // hdrPeakBrightness, hdrBlackLevels and hdrIntensity of its
+    // settings.xml. Written into a live block they change nothing; the
+    // title takes them at its settings manager's apply. Their effect was
+    // measured on HDR10 captures (Game Bar, scRGB in nits) of one scene,
+    // switching through F10 a few seconds apart, as below.
+    Setting {
+        key: "hdr_peak_brightness",
+        page: Page::Picture,
+        label: "HDR peak brightness",
+        about: "Brightest highlights in HDR, in nits. Set it to your display's peak brightness. The game's default is 1000.",
+        // graphics.hdrPeakBrightness (the title's default,
+        // hdrPeakBrightnessGameDefaultNits, is 1000): the brightest pixel
+        // went to about 450, 1050 and 1950 nits at 400, 1000 and 2000,
+        // the 99th percentile to 240, 370 and 480, while the median
+        // stayed near 50.
+        target: field(0x484, Kind::U32),
+        choices: HDR_PEAKS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "hdr_black_level",
+        page: Page::Picture,
+        label: "HDR black level",
+        about: "How dark the shadows get in HDR. Lower gives deeper blacks. The game's default is 50.",
+        // graphics.hdrBlackLevels: the darkest pixel went to about 0.21,
+        // 0.34 and 1.1 nits at 0, 50 and 100, the 0.1th percentile to
+        // 0.59, 0.75 and 1.37; the brighter pixels stayed.
+        target: field(0x488, Kind::U32),
+        choices: HDR_LEVELS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "hdr_brightness",
+        page: Page::Picture,
+        label: "HDR brightness",
+        about: "Overall brightness of the picture in HDR. Highlights stay under the peak brightness. The game's default is 50.",
+        // graphics.hdrIntensity: the median went to about 9, 55 and 91
+        // nits at 0, 50 and 100; the brightest pixel stayed under the
+        // peak brightness (about 1020 nits at 100 with a 1000 peak).
+        target: field(0x474, Kind::U32),
+        choices: HDR_LEVELS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "hdr_paper_white",
+        page: Page::Picture,
+        label: "HDR HUD brightness",
+        about: "Brightness of the HUD, the game's menus and the F9 and F10 overlays in HDR, in nits. The default is 150.",
+        target: Target::HdrPaperWhite,
+        choices: HDR_PAPER_WHITES,
+        when: When::Now,
+        env: Some("LARP_HDR_PAPER_WHITE"),
+    },
     Setting {
         key: "frame_rate",
         page: Page::Picture,
@@ -449,7 +631,7 @@ pub const SETTINGS: &[Setting] = &[
         target: field(0x660, Kind::U32),
         choices: &[
             c("20", 20.0), c("25", 25.0), c("30", 30.0), c("35", 35.0), c("40", 40.0),
-            c("45", 45.0), c("50", 50.0), c("55", 55.0), c("60", 60.0),
+            c("45", 45.0), c("50", 50.0), c("55", 55.0), c("60", 60.0), c("120", 120.0),
         ],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
@@ -485,7 +667,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_sharpening",
         page: Page::Picture,
         label: "Upscaler sharpening",
-        about: "Sharpening strength for the upscaled picture (off to 1.0): runs AMD RCAS or CAS under DLSS, FSR's own RCAS under FSR, none with the title's own upscaler.",
+        about: "Sharpening of the upscaled picture (off to 1.0) under DLSS, XeSS and FSR (FSR's own RCAS unless NIS is chosen); none with the title's upscaler.",
         target: Target::Sharpening,
         choices: &[
             c("off", 0.0),
@@ -506,10 +688,10 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "upscaler_sharpener",
         page: Page::Picture,
-        label: "DLSS sharpener",
-        about: "Sharpening filter used with DLSS: AMD RCAS (anti-ringing + denoise, default) or AMD CAS (contrast-adaptive micro-contrast). Switches live.",
+        label: "Sharpening filter",
+        about: "RCAS (default) or NIS with DLSS, XeSS and FSR; CAS with DLSS and XeSS only (FSR then keeps its own RCAS). Switches live.",
         target: Target::Sharpener,
-        choices: &[c("rcas", 0.0), c("cas", 1.0)],
+        choices: &[c("rcas", 0.0), c("cas", 1.0), c("nis", 2.0)],
         when: When::Now,
         env: Some("LARP_SHARPENER"),
     },
@@ -564,6 +746,66 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_NEURAL_REUSE"),
     },
     Setting {
+        key: "neural_style",
+        page: Page::Picture,
+        label: "Neural Rendering style",
+        about: "The network's look: Standard, Natural (softer grade) or Cinematic (filmic grade). Changes at once.",
+        target: Target::NeuralLook(NeuralLook::Style),
+        choices: &[c("standard", 0.0), c("natural", 1.0), c("cinematic", 2.0)],
+        when: When::Now,
+        env: Some("LARP_NEURAL_STYLE"),
+    },
+    Setting {
+        key: "neural_intensity",
+        page: Page::Picture,
+        label: "Neural Rendering intensity",
+        about: "How strongly the network's enhancement is applied: 0 none, 1 the network's own, 2 twice as strong.",
+        target: Target::NeuralLook(NeuralLook::Intensity),
+        choices: NEURAL_STRENGTHS,
+        when: When::Now,
+        env: Some("LARP_NEURAL_INTENSITY"),
+    },
+    Setting {
+        key: "neural_local_structure",
+        page: Page::Picture,
+        label: "Neural Rendering local structure",
+        about: "Fine surface detail the network adds: lower is smoother, higher is more detailed.",
+        target: Target::NeuralLook(NeuralLook::LocalStructure),
+        choices: NEURAL_STRENGTHS,
+        when: When::Now,
+        env: Some("LARP_NEURAL_LOCAL_STRUCTURE"),
+    },
+    Setting {
+        key: "neural_local_tone",
+        page: Page::Picture,
+        label: "Neural Rendering local tone",
+        about: "Local contrast and light the network adds: lower is flatter, higher is more contrasted.",
+        target: Target::NeuralLook(NeuralLook::LocalTone),
+        choices: NEURAL_STRENGTHS,
+        when: When::Now,
+        env: Some("LARP_NEURAL_LOCAL_TONE"),
+    },
+    Setting {
+        key: "neural_auto_mask",
+        page: Page::Picture,
+        label: "Neural Rendering skin mask",
+        about: "Finds skin and treats it on its own, so faces can keep their own structure (see the skin structure).",
+        target: Target::NeuralLook(NeuralLook::AutomaticMask),
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("LARP_NEURAL_AUTO_MASK"),
+    },
+    Setting {
+        key: "neural_skin_structure",
+        page: Page::Picture,
+        label: "Neural Rendering skin structure",
+        about: "Structure on skin, with the skin mask on: -1 as the rest of the picture, 0 smooth, 1 most detail.",
+        target: Target::NeuralLook(NeuralLook::SkinStructure),
+        choices: &[c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0)],
+        when: When::Now,
+        env: Some("LARP_NEURAL_SKIN_STRUCTURE"),
+    },
+    Setting {
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
@@ -614,6 +856,20 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
+        key: "frame_warp_reach",
+        page: Page::Picture,
+        label: "Frame Warp reach",
+        about: "Degrees Frame Warp may turn a frame (less in 3rd person, vehicles, low FPS). Above 1.9 leaves NGX's cleanest kernel: more edge smear.",
+        target: Target::FrameWarpReach,
+        choices: &[c("1.0", 1.0), c("1.5", 1.5), c("1.9", 1.9), c("2.5", 2.5), c("3.0", 3.0), c("4.0", 4.0)],
+        when: When::Now,
+        // As frame_warp, no variable here: the launcher clears every
+        // option's variable at a launch, and LARP_FRAME_WARP_MAX_DEG stays a
+        // variable of the warp's own, which still wins over this
+        // (`larp_gpu::framewarp::set_reach`).
+        env: None,
+    },
+    Setting {
         key: "texture_detail",
         page: Page::Picture,
         label: "Texture detail",
@@ -634,6 +890,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_DEPTH_OF_FIELD"),
     },
     Setting {
+        key: "rain_fix",
+        page: Page::Picture,
+        label: "Rain Fix override (F10)",
+        about: "Default follows the launcher. On or Off overrides it immediately. Missions and cutscenes keep their own rain.",
+        target: Target::RainFix,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "swap_face_buttons",
         page: Page::Picture,
         label: "Swap A/B and X/Y",
@@ -652,6 +918,22 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: Some("LARP_FIRST_PERSON"),
+    },
+    Setting {
+        key: "first_person_fov",
+        page: Page::Picture,
+        label: "First-person FOV",
+        about: "Base horizontal field of view at 16:9. Zoom still works.",
+        target: Target::FirstPersonFov,
+        choices: numbers![
+            70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
+            80, 81, 82, 83, 84, 85, 86, 87, 88, 89,
+            90, 91, 92, 93, 94, 95, 96, 97, 98, 99,
+            100, 101, 102, 103, 104, 105, 106, 107, 108, 109,
+            110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120,
+        ],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "vignette",
@@ -722,6 +1004,26 @@ pub const SETTINGS: &[Setting] = &[
         choices: DENSITY_SCALE,
         when: When::Now,
         env: Some("LARP_TRAFFIC_DENSITY"),
+    },
+    Setting {
+        key: "panel_scale",
+        page: Page::Picture,
+        label: "Performance overlay size",
+        about: "Resize the F9 performance overlay and its text. Large sizes shrink to fit the screen.",
+        target: Target::PanelScale,
+        choices: PANEL_SCALES,
+        when: When::Now,
+        env: Some("LARP_PANEL_SCALE"),
+    },
+    Setting {
+        key: "perf_alerts",
+        page: Page::Picture,
+        label: "Perf Alerts",
+        about: "Auto warns only when VRAM, memory or shader compiling hurts FPS (F11 hides it). Always shows what limits FPS at the top. Off: none.",
+        target: Target::PerfAlerts,
+        choices: PERF_ALERTS,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "scaling_mode",
@@ -818,6 +1120,46 @@ pub const SETTINGS: &[Setting] = &[
         target: field(0x664, Kind::U32),
         choices: &[c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0)],
         when: When::Reset,
+        env: None,
+    },
+    Setting {
+        key: "left_stick_sensitivity",
+        page: Page::Picture,
+        label: "Left stick sensitivity",
+        about: "Controller only. Below 100%, a full push reduces movement and steering.",
+        target: Target::StickSensitivity(Stick::Left),
+        choices: STICK_SCALES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "left_stick_curve",
+        page: Page::Picture,
+        label: "Left stick curve",
+        about: "Controller only. Quadratic softens small moves and keeps the full push.",
+        target: Target::StickCurve(Stick::Left),
+        choices: STICK_CURVES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "right_stick_sensitivity",
+        page: Page::Picture,
+        label: "Right stick sensitivity",
+        about: "Controller only. Below 100%, a full push turns the camera more slowly.",
+        target: Target::StickSensitivity(Stick::Right),
+        choices: STICK_SCALES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "right_stick_curve",
+        page: Page::Picture,
+        label: "Right stick curve",
+        about: "Controller only. Quadratic softens small moves and keeps the full push.",
+        target: Target::StickCurve(Stick::Right),
+        choices: STICK_CURVES,
+        when: When::Now,
         env: None,
     },
     untested("desired_fps", "Desired frame rate", "A frame rate the title keeps beside the cap; no reader of it was found.", 0x49c, Kind::U32, &[c("30", 30.0), c("40", 40.0), c("60", 60.0)], When::Now),
@@ -925,6 +1267,18 @@ mod tests {
     }
 
     #[test]
+    fn frame_rate_offers_120_as_a_u32_cap_with_matching_text() {
+        let def = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
+        assert_eq!(def.target, Target::Field { at: 0x660, kind: Kind::U32 });
+        assert_eq!(def.env, Some("LARP_FRAME_RATE"));
+        assert_eq!(def.choices.last().map(|c| (c.text, c.value)), Some(("120", 120.0)));
+        for c in def.choices {
+            assert_eq!(c.text.parse::<f64>().unwrap(), c.value);
+            assert_eq!(c.value.fract(), 0.0);
+        }
+    }
+
+    #[test]
     fn resolution_offers_the_titles_sizes_and_16_10_ones() {
         let def = SETTINGS.iter().find(|s| s.key == "resolution").unwrap();
         let sizes: Vec<(u32, u32)> = def.choices.iter().map(|c| size_of(c.value)).collect();
@@ -956,6 +1310,89 @@ mod tests {
         assert!(!title_lists(3440, 1440));
         assert_eq!(ui_plane(3440, 1440), (5160, 2160));
         assert_eq!(output_choice("3440x1441"), None);
+    }
+
+    #[test]
+    fn each_stick_has_a_live_sensitivity_and_curve_that_default_to_no_change() {
+        for (key, target, choices, default) in [
+            ("left_stick_sensitivity", Target::StickSensitivity(Stick::Left), STICK_SCALES, "100%"),
+            ("left_stick_curve", Target::StickCurve(Stick::Left), STICK_CURVES, "linear"),
+            ("right_stick_sensitivity", Target::StickSensitivity(Stick::Right), STICK_SCALES, "100%"),
+            ("right_stick_curve", Target::StickCurve(Stick::Right), STICK_CURVES, "linear"),
+        ] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            assert_eq!((def.page, def.target, def.when), (Page::Picture, target, When::Now), "{key}");
+            assert_eq!(def.choices, choices, "{key}");
+            assert_eq!(def.target.layer_default(), Some(default), "{key}");
+            assert!(def.choices.iter().any(|c| c.text == default), "{key}");
+            assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only(), "{key}");
+            assert!(def.label.len() < 32 && lines(def.about, 74) <= 2, "{key}");
+        }
+    }
+
+    #[test]
+    fn hdr_picture_settings_are_live_and_fit_the_menu() {
+        for (key, offset, first, last) in [
+            ("hdr_peak_brightness", Some(0x484), 400.0, 4000.0),
+            ("hdr_black_level", Some(0x488), 0.0, 100.0),
+            ("hdr_brightness", Some(0x474), 0.0, 100.0),
+            ("hdr_paper_white", None, 80.0, 500.0),
+        ] {
+            let def = SETTINGS.iter().find(|s| s.key == key).expect(key);
+            assert_eq!(def.page, Page::Picture, "{key}");
+            assert_eq!(def.when, When::Now, "{key}");
+            match offset {
+                Some(at) => assert_eq!(def.target, field(at, Kind::U32), "{key}"),
+                None => {
+                    assert_eq!(def.target, Target::HdrPaperWhite);
+                    assert!(!def.target.in_block());
+                    assert_eq!(def.env, Some("LARP_HDR_PAPER_WHITE"));
+                }
+            }
+            assert_eq!(def.choices.first().map(|c| c.value), Some(first), "{key}");
+            assert_eq!(def.choices.last().map(|c| c.value), Some(last), "{key}");
+            assert!(def.choices.windows(2).all(|w| w[0].value < w[1].value), "{key}");
+            assert!(def.label.len() < 32 && lines(def.about, 74) <= 2, "{key}: {}", def.about);
+        }
+        let hdr = SETTINGS.iter().position(|s| s.key == "hdr").unwrap();
+        let keys: Vec<_> = SETTINGS[hdr + 1..hdr + 5].iter().map(|s| s.key).collect();
+        assert_eq!(keys, ["hdr_peak_brightness", "hdr_black_level", "hdr_brightness", "hdr_paper_white"]);
+    }
+
+    #[test]
+    fn frame_warp_reach_follows_frame_warp_into_the_file_alone() {
+        let warp = SETTINGS.iter().find(|s| s.key == "frame_warp").unwrap();
+        assert!(warp.ini_only());
+        let reach = SETTINGS.iter().find(|s| s.key == "frame_warp_reach").unwrap();
+        assert_eq!(reach.target, Target::FrameWarpReach);
+        assert_eq!(reach.target.layer_default(), Some("1.9"));
+        assert_eq!(reach.when, When::Now);
+        // LARP_FRAME_WARP_MAX_DEG is read by the warp itself, not through the table.
+        assert_eq!(reach.env, None);
+        // NVIDIA Reflex 2 only: kept in settings.ini, off this fork's pages.
+        assert!(reach.ini_only() && !reach.target.in_block() && !reach.at_launch());
+        assert!(reach.label.len() < 32 && lines(reach.about, 74) <= 2, "{}", reach.about);
+        let values: Vec<f64> = reach.choices.iter().map(|c| c.value).collect();
+        assert_eq!(values, [1.0, 1.5, 1.9, 2.5, 3.0, 4.0]);
+        for choice in reach.choices {
+            assert_eq!(choice.text.parse::<f64>().unwrap(), choice.value);
+        }
+    }
+
+    #[test]
+    fn first_person_fov_offers_whole_degrees_and_leaves_the_camera_by_default() {
+        let def = SETTINGS.iter().find(|s| s.key == "first_person_fov").unwrap();
+        assert_eq!((def.page, def.target, def.when, def.env), (Page::Picture, Target::FirstPersonFov, When::Now, None));
+        assert_eq!(def.target.layer_default(), Some("game"));
+        assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
+        assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);
+        let at = |key| SETTINGS.iter().position(|s| s.key == key).unwrap();
+        assert_eq!(at("first_person_fov"), at("first_person") + 1);
+        assert_eq!(def.choices.len(), 51);
+        for (choice, degrees) in def.choices.iter().zip(70..=120) {
+            assert_eq!(choice.text, degrees.to_string());
+            assert_eq!(choice.value, f64::from(degrees));
+        }
     }
 
     #[test]

@@ -120,7 +120,8 @@ fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), Stri
 }
 
 /// The replacements built into the program (`src/guarded.rs`), by hash; all compute.
-const GUARDED: [&str; 12] = [
+const GUARDED: [&str; 13] = [
+    "02737aba304c298a",
     "306e8053bb5c7b83",
     "3592426e3e9142d8",
     "36f04a4ed0ad1d9b",

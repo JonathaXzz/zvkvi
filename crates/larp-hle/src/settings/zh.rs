@@ -7,7 +7,6 @@
 
 use std::sync::OnceLock;
 
-use larp_game::settings::When;
 
 fn is_zh_tag(tag: &str) -> bool {
     let t = tag.trim();
@@ -59,6 +58,22 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
             "HDR10",
             "HDR10 输出 (BT.2020 PQ)。需先在 Windows 显示设置中开启 HDR，否则自动回退到 SDR。",
         ),
+        "hdr_peak_brightness" => (
+            "HDR 峰值亮度",
+            "HDR 下最亮高光的亮度 (尼特)。请设为显示器的峰值亮度，游戏默认 1000。",
+        ),
+        "hdr_black_level" => (
+            "HDR 黑位",
+            "HDR 下暗部的深浅。数值越低黑色越深，游戏默认 50。",
+        ),
+        "hdr_brightness" => (
+            "HDR 画面亮度",
+            "HDR 下画面的整体亮度，高光不会超过峰值亮度。游戏默认 50。",
+        ),
+        "hdr_paper_white" => (
+            "HDR 界面亮度",
+            "HDR 下 HUD、游戏菜单以及 F9/F10 叠加层的亮度 (尼特)，默认 150。",
+        ),
         "frame_rate" => (
             "帧率上限",
             "目标每秒帧数：控制游戏请求的帧间隔与游戏时钟最小步进。",
@@ -73,11 +88,11 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
         ),
         "upscaler_sharpening" => (
             "超分锐化",
-            "超分画面锐化强度 (关至 1.0)：DLSS 下使用 RCAS/CAS，FSR 下使用自带 RCAS。",
+            "超分画面锐化强度 (关至 1.0)：DLSS/XeSS 下使用所选滤镜，FSR 下使用自带 RCAS (选 NIS 时改用 NIS)。",
         ),
         "upscaler_sharpener" => (
-            "DLSS 锐化器",
-            "DLSS 锐化滤镜：AMD RCAS (防振铃+降噪，默认) 或 AMD CAS (对比度自适应微对比度)。实时生效。",
+            "锐化滤镜",
+            "AMD RCAS (防振铃+降噪，默认) 或 NVIDIA NIS 适用于 DLSS、XeSS 和 FSR；AMD CAS (对比度自适应微对比度) 仅适用于 DLSS/XeSS。实时生效。",
         ),
         "fsr_version" => (
             "FSR 版本",
@@ -94,6 +109,30 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
         "neural_reuse" => (
             "神经渲染帧复用",
             "网络每运行一帧后，重建的帧数。占用更多显存，换取更高帧数；快速运动时画质下降，帧时间也不够均匀。",
+        ),
+        "neural_style" => (
+            "神经渲染风格",
+            "网络的画面风格：标准、自然（更柔和的调色）或电影感（电影式调色）。立即生效。",
+        ),
+        "neural_intensity" => (
+            "神经渲染强度",
+            "网络增强效果的强度：0 不增强，1 网络原本的强度，2 加倍。",
+        ),
+        "neural_local_structure" => (
+            "神经渲染局部细节",
+            "网络加上的表面细节：越低越平滑，越高细节越多。",
+        ),
+        "neural_local_tone" => (
+            "神经渲染局部色调",
+            "网络加上的局部对比和光影：越低越平，越高对比越强。",
+        ),
+        "neural_auto_mask" => (
+            "神经渲染皮肤蒙版",
+            "自动找出皮肤并单独处理，让脸部可以有自己的质感（见皮肤质感）。",
+        ),
+        "neural_skin_structure" => (
+            "神经渲染皮肤质感",
+            "开启皮肤蒙版时皮肤上的细节：-1 与画面其他部分相同，0 光滑，1 细节最多。",
         ),
         "ray_reconstruction" => (
             "光线重建",
@@ -119,6 +158,10 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
             "Reflex 2 帧扭曲 (实验性)",
             "实验性：基于最新鼠标输入对已渲染帧进行视角重投影以降低延迟。",
         ),
+        "frame_warp_reach" => (
+            "帧扭曲幅度",
+            "帧扭曲每帧最多转动的角度 (第三人称、载具和低帧率时更小)。超过 1.9 边缘拖影会增多。",
+        ),
         "texture_detail" => (
             "纹理细节",
             "控制游戏流式加载的纹理最高清晰度等级；较低选项可显著节省显存。",
@@ -127,6 +170,10 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
             "景深",
             "实验性。关闭：移除景深模糊，画面全程保持清晰对焦。",
         ),
+        "rain_fix" => (
+            "雨水修复 (F10 覆盖)",
+            "默认跟随启动器。选开或关会立即覆盖。任务和过场动画保留它们自己的雨。",
+        ),
         "swap_face_buttons" => (
             "交换 A/B 和 X/Y",
             "在游戏和本菜单中使用任天堂手柄的按键布局。键盘映射不变。",
@@ -134,6 +181,10 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
         "first_person" => (
             "第一人称视角",
             "在步行和驾驶时切换至第一人称视角。也可按 F7 或使用相机菜单中的第一人称提示切换 (仅 1.0.2.1)。",
+        ),
+        "first_person_fov" => (
+            "第一人称视野",
+            "16:9 下的基础水平视野角度，瞄准缩放仍然有效。",
         ),
         "vignette" => (
             "暗角",
@@ -163,6 +214,20 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
             "车流密度",
             "实时缩放道路与停放车辆生成密度 (0% 至 150%)，可降低 CPU 模拟与渲染负载 (1.0.2.1)。",
         ),
+        "panel_scale" => (
+            "性能浮层大小",
+            "F9 性能浮层及其文字的大小。过大时会自动缩小以适应屏幕。",
+        ),
+        "panel_position" => ("性能浮层位置", "F9 性能浮层显示在屏幕的哪个角落。"),
+        "menu_scale" => ("设置菜单大小", "调整 F10 菜单及其文字的大小，菜单始终居中。"),
+        "overlay_opacity" => (
+            "浮层不透明度",
+            "数值越低，F9、F10 与提示背后透出的游戏画面越多；文字保持清晰。",
+        ),
+        "perf_alerts" => (
+            "性能提示",
+            "自动：仅在显存、内存或着色器编译拖低帧率时提醒 (F11 关闭)。始终：在屏幕顶部显示限制帧率的因素。关：不提示。",
+        ),
         "scaling_mode" => (
             "游戏原生渲染比例",
             "游戏自身渲染分辨率占输出尺寸的比例；开启 DLSS 或 FSR 时由超分接管。",
@@ -187,6 +252,22 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
         "sync_interval" => (
             "垂直同步间隔",
             "每帧等待的显示器刷新次数；仅在帧率上限设为 0 时控制帧率。",
+        ),
+        "left_stick_sensitivity" => (
+            "左摇杆灵敏度",
+            "仅限手柄。低于 100% 时，推到底的移动与转向幅度会减小。",
+        ),
+        "left_stick_curve" => (
+            "左摇杆响应曲线",
+            "仅限手柄。二次曲线让小幅推动更柔和，推到底时不变。",
+        ),
+        "right_stick_sensitivity" => (
+            "右摇杆灵敏度",
+            "仅限手柄。低于 100% 时，推到底的镜头转动会变慢。",
+        ),
+        "right_stick_curve" => (
+            "右摇杆响应曲线",
+            "仅限手柄。二次曲线让小幅推动更柔和，推到底时不变。",
         ),
 
         // Untested page
@@ -344,24 +425,101 @@ pub(super) fn choice(text: &str) -> String {
         "xbox" => "Xbox 图标".to_owned(),
         "playstation" => "PlayStation 图标".to_owned(),
         "press Enter" => "按 Enter 确认".to_owned(),
-        other => other.to_owned(),
+        "linear" => "线性".to_owned(),
+        "quadratic" => "二次曲线".to_owned(),
+        "Game default" => "游戏默认".to_owned(),
+        "standard" => "标准".to_owned(),
+        "natural" => "自然".to_owned(),
+        "cinematic" => "电影感".to_owned(),
+        other => match other.strip_suffix(" deg") {
+            Some(degrees) => format!("{degrees}°"),
+            None => other.to_owned(),
+        },
     }
 }
 
-/// Chinese description of when a setting change takes effect.
-pub(super) fn when_detail(when: When) -> String {
-    match when {
-        When::Now => "立即生效，无需重启游戏。".to_owned(),
-        When::Reset => "立即生效 (游戏会重置当前渲染帧)。".to_owned(),
-        When::Start(_) => "下次启动游戏时生效 (已保存到 settings.ini)。".to_owned(),
-    }
-}
-
-/// Chinese short badge for the `WHEN_AT` column.
-pub(super) fn when_short(when: When) -> &'static str {
-    match when {
-        When::Now => "立即生效",
-        When::Reset => "立即(重置)",
-        When::Start(_) => "下次启动",
-    }
+/// The redesigned menu's own words ([`super::menu`]), by their English.
+pub(super) fn ui(en: &str) -> Option<&'static str> {
+    Some(match en {
+        // Tabs.
+        "Graphics" => "画面",
+        "Display" => "显示",
+        "Controls" => "控制",
+        "Key bindings" => "按键绑定",
+        "Advanced" => "高级",
+        // Groups.
+        "Image quality" => "画质",
+        "Smoothness and response" => "流畅度与响应",
+        "Detail" => "细节",
+        "Effects" => "特效",
+        "Experimental" => "实验性",
+        "More" => "更多",
+        "Screen" => "屏幕",
+        "Brightness and HDR" => "亮度与 HDR",
+        "Camera" => "镜头",
+        "Overlays" => "浮层",
+        "Controller" => "手柄",
+        "Mouse" => "鼠标",
+        "Keyboard" => "键盘",
+        "Driving" => "驾驶",
+        "On foot" => "步行",
+        "Combat" => "战斗",
+        "Vehicles" => "载具",
+        "Aircraft" => "飞行器",
+        "Phone and menus" => "手机与菜单",
+        "Minigames" => "小游戏",
+        "Layouts and defaults" => "键位预设与默认",
+        "Rendering" => "渲染",
+        "Engine overrides" => "引擎覆盖",
+        "Console settings that were never tested on PC. Some do nothing, and some can break the picture." => {
+            "游戏内部读取的主机设置，在 PC 上的效果尚未验证。有些无效，有些可能破坏画面。"
+        }
+        "Shadows and ray tracing" => "阴影与光线追踪",
+        "Lighting and fog" => "光照与雾",
+        "Water and reflections" => "水面与反射",
+        "Textures and distance" => "纹理与距离",
+        "World, vehicles and people" => "世界、载具与人物",
+        // Hints and facts.
+        "Cancel" => "取消",
+        "Clear" => "清除",
+        "Hide" => "隐藏",
+        "Move" => "移动",
+        "Change" => "修改",
+        "Next tab" => "下一页",
+        "Game" => "游戏",
+        "Environment" => "环境变量",
+        "Next start" => "下次启动",
+        "Now" => "立即生效",
+        "Now, the picture resets once" => "立即生效 (画面重置一次)",
+        "Now, saved to bindings.ini" => "立即生效，保存到 bindings.ini",
+        "Applies" => "生效",
+        "Default" => "默认",
+        "Press again to reset" => "再按一次以重置",
+        "Press a key" => "请按键",
+        "Apply" => "应用",
+        "Reset" => "重置",
+        "File:" => "文件:",
+        "This run:" => "本次运行值:",
+        "No hooks for this build: the title's settings are not changed." => "当前游戏版本无设置钩子：无法修改游戏内设置。",
+        "Press any keyboard key or Mouse1..Mouse5 to bind. Esc cancels; Delete clears." => {
+            "按任意键盘按键或鼠标1..5键进行绑定。Esc 取消；Delete 清除绑定。"
+        }
+        // Statuses.
+        "Rebind cancelled." => "已取消改键。",
+        "Bound to" => "已绑定到",
+        "Binding cleared." => "已清除绑定。",
+        "Reset all controls to defaults." => "已恢复全部默认控制设置。",
+        "Layout preset applied." => "已应用键位预设。",
+        "Mouse & Keyboard inactive (check Enabled=1 or bindings.ini syntax)." => {
+            "键鼠控制未启用 (请检查 Enabled=1 或 bindings.ini 语法)。"
+        }
+        "Could not save bindings.ini." => "保存 bindings.ini 失败。",
+        "Could not save settings.ini. Check file access and try again." => "保存 settings.ini 失败，请检查文件权限后重试。",
+        ", from the next start" => "，下次启动生效",
+        // The panel's own words (`larp_overlay::settings::Labels`).
+        "Close" => "关闭",
+        "VRAM in use" => "显存占用",
+        "Reset to default" => "恢复默认",
+        _ => return None,
+    })
 }

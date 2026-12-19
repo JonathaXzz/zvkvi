@@ -14,7 +14,7 @@ use tauri::{AppHandle, Emitter};
 use tempfile::NamedTempFile;
 use zip::ZipArchive;
 
-use crate::{config::Config, process};
+use crate::config::Config;
 
 // vodka-rdna: updates come from this fork's own releases only, never from
 // skuza-oss/vodka, whose builds do not run on AMD cards.
@@ -33,13 +33,6 @@ impl Source {
         }
     }
 
-    fn latest_api(self) -> String {
-        match self {
-            // The newest release, pre-releases included (`/releases/latest` skips those).
-            Source::GitHub => format!("https://api.github.com/repos/{REPO}/releases?per_page=1"),
-        }
-    }
-
     fn latest_page(self) -> String {
         match self {
             Source::GitHub => format!("https://github.com/{REPO}/releases"),
@@ -47,6 +40,9 @@ impl Source {
     }
 }
 pub const ASSET_NAME: &str = "vodka-rdna-win64.zip";
+/// The neural rendering library (`nr/vodka_nr.dll`), published beside the main
+/// archive; refreshed by an update only where its folder is installed.
+pub const NR_ASSET_NAME: &str = "vodka-nr-win64.zip";
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -68,6 +64,8 @@ pub struct UpdateInfo {
     pub checksums_url: Option<String>,
     /// Which release host this came from ("GitHub").
     pub source: String,
+    #[serde(skip)]
+    nr_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -253,18 +251,24 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// The newest vodka-rdna release on GitHub (no mirror: it carries VODKA's builds).
 pub fn check() -> Result<UpdateInfo> {
-    check_source(Source::GitHub).map_err(|github| anyhow!("Could not check for updates. GitHub: {github:#}"))
+    check_source(Source::GitHub)
+        .map_err(|github| anyhow!("Could not check for updates. GitHub: {github:#}"))
 }
 
 fn check_source(source: Source) -> Result<UpdateInfo> {
-    let url = source.latest_api();
+    let release = fetch_releases(source, "?per_page=1")?
+        .into_iter()
+        .next()
+        .context("vodka-rdna has no release yet")?;
+    Ok(release_info(source, release))
+}
+
+fn fetch_json(source: Source, url: &str) -> Result<String> {
     let client = http_client(Duration::from_secs(20))?;
-    let mut request = client.get(&url).header("Accept", "application/json");
-    if source == Source::GitHub {
-        request = request
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28");
-    }
+    let request = client
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
     let name = source.name();
     let response = request
         .send()
@@ -274,54 +278,233 @@ fn check_source(source: Source) -> Result<UpdateInfo> {
         "{name} returned HTTP {}",
         response.status()
     );
-    let body = response
+    response
         .text()
-        .with_context(|| format!("Reading the {name} release response"))?;
-    let release: GitHubRelease = match source {
-        Source::GitHub => serde_json::from_str::<Vec<GitHubRelease>>(&body)
-            .with_context(|| format!("Parsing the {name} release list"))?
-            .into_iter()
-            .next()
-            .context("vodka-rdna has no release yet")?,
-    };
+        .with_context(|| format!("Reading the {name} release response"))
+}
+
+fn fetch_releases(source: Source, query: &str) -> Result<Vec<GitHubRelease>> {
+    let body = fetch_json(
+        source,
+        &format!("https://api.github.com/repos/{REPO}/releases{query}"),
+    )?;
+    serde_json::from_str::<Vec<GitHubRelease>>(&body)
+        .with_context(|| format!("Parsing the {} release list", source.name()))
+}
+
+fn release_info(source: Source, release: GitHubRelease) -> UpdateInfo {
     let latest_version = release
         .tag_name
         .trim()
         .trim_start_matches(['v', 'V'])
         .to_owned();
-    let asset = release
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(ASSET_NAME));
-    let checksums = release
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(CHECKSUMS_NAME));
+    let find = |name: &str| {
+        release
+            .assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(name))
+    };
+    let asset = find(ASSET_NAME);
+    let checksums = find(CHECKSUMS_NAME);
+    let nr = find(NR_ASSET_NAME).map(|a| a.browser_download_url.clone());
     let update_available = is_newer(CURRENT_VERSION, &latest_version) && asset.is_some();
-
-    Ok(UpdateInfo {
+    UpdateInfo {
         current_version: CURRENT_VERSION.to_owned(),
         latest_version,
         update_available,
         release_name: if release.name.trim().is_empty() {
-            release.tag_name
+            release.tag_name.clone()
         } else {
-            release.name
+            release.name.clone()
         },
         release_url: if release.html_url.is_empty() {
             source.latest_page()
         } else {
-            release.html_url
+            release.html_url.clone()
         },
-        notes: release.body,
+        notes: release.body.clone(),
         asset_url: asset.map(|a| a.browser_download_url.clone()),
         asset_size: asset.map(|a| a.size),
         checksums_url: checksums.map(|a| a.browser_download_url.clone()),
-        source: name.to_owned(),
-    })
+        source: source.name().to_owned(),
+        nr_url: nr,
+    }
 }
 
-fn emit_progress(app: &AppHandle, stage: &str, message: impl Into<String>, bytes: u64, total: Option<u64>) {
+/// Where this launcher's neural rendering package is: the archive and the
+/// checksums of the release of this version, else of the newest release
+/// that has one. (tag, archive URL, checksums URL)
+pub(crate) fn nr_package() -> Result<(String, String, String)> {
+    let releases = fetch_releases(Source::GitHub, "?per_page=20")?;
+    let infos: Vec<UpdateInfo> = releases
+        .into_iter()
+        .map(|release| release_info(Source::GitHub, release))
+        .filter(|info| info.nr_url.is_some() && info.checksums_url.is_some())
+        .collect();
+    let info = infos
+        .iter()
+        .find(|info| info.latest_version == CURRENT_VERSION)
+        .or_else(|| infos.first())
+        .with_context(|| format!("No VODKA-RDNA release has {NR_ASSET_NAME} yet"))?;
+    let url = info.nr_url.clone().unwrap_or_default();
+    let sums = info.checksums_url.clone().unwrap_or_default();
+    ensure!(
+        allowed_update_url(&url) && allowed_update_url(&sums),
+        "Refusing a download from an unknown host"
+    );
+    Ok((format!("v{}", info.latest_version), url, sums))
+}
+
+/// Older releases that can be installed again (each with its archive and
+/// checksums), newest first: the rollback list under Settings → Launcher.
+pub fn previous_releases() -> Result<Vec<UpdateInfo>> {
+    let releases = fetch_releases(Source::GitHub, "?per_page=50")?;
+    let mut list: Vec<UpdateInfo> = releases
+        .into_iter()
+        .map(|release| release_info(Source::GitHub, release))
+        .filter(|info| {
+            info.asset_url.is_some()
+                && info.checksums_url.is_some()
+                && is_newer(&info.latest_version, CURRENT_VERSION)
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        match (
+            parse_semver(&a.latest_version),
+            parse_semver(&b.latest_version),
+        ) {
+            (Some(a), Some(b)) => b.cmp(&a),
+            _ => Ordering::Equal,
+        }
+    });
+    list.dedup_by(|a, b| a.latest_version == b.latest_version);
+    Ok(list)
+}
+
+/// One release by its tag, for a rollback: it must be older than this launcher.
+fn release_by_tag(tag: &str) -> Result<UpdateInfo> {
+    ensure!(
+        !tag.is_empty()
+            && tag
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')),
+        "Invalid release tag"
+    );
+    let body = fetch_json(
+        Source::GitHub,
+        &format!("https://api.github.com/repos/{REPO}/releases/tags/{tag}"),
+    )?;
+    let release: GitHubRelease =
+        serde_json::from_str(&body).context("Parsing the GitHub release")?;
+    let info = release_info(Source::GitHub, release);
+    ensure!(
+        is_newer(&info.latest_version, CURRENT_VERSION),
+        "Choose a release older than v{CURRENT_VERSION}"
+    );
+    ensure!(info.asset_url.is_some(), "{tag} is missing {ASSET_NAME}");
+    Ok(info)
+}
+
+/// Read the release stamp (`VODKA-BUILD-ID:<id>;`) without executing the program.
+pub(crate) fn installed_build_id(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_RELEASE_MEMBER {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_RELEASE_MEMBER + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 != meta.len() {
+        return None;
+    }
+    let stamp = build_stamp(&bytes).ok()?;
+    Some(
+        std::str::from_utf8(stamp)
+            .ok()?
+            .trim_end_matches(';')
+            .to_owned(),
+    )
+}
+
+fn build_stamp(exe: &[u8]) -> Result<&[u8]> {
+    ensure!(exe.starts_with(b"MZ"), "Not a VODKA executable");
+    let mut stamp = None;
+    for (offset, _) in exe.iter().enumerate().filter(|(_, b)| **b == b'V') {
+        let Some(id) = exe[offset..]
+            .strip_prefix(b"VODKA-BUILD-ID:")
+            .and_then(|tail| tail.get(..28))
+        else {
+            continue;
+        };
+        if id[..12].iter().all(u8::is_ascii_hexdigit)
+            && id[12] == b'-'
+            && id[13..27].iter().all(u8::is_ascii_digit)
+            && id[27] == b';'
+        {
+            ensure!(
+                stamp.is_none_or(|prev| prev == id),
+                "Conflicting VODKA build IDs"
+            );
+            stamp = Some(id);
+        }
+    }
+    stamp.context("Missing VODKA build ID")
+}
+
+// Claim either shutdown or the file transaction under one lock. A separate
+// "busy" flag checked only by CloseRequested would race a finishing download.
+#[derive(Default)]
+struct CloseGate(std::sync::Mutex<bool>);
+
+impl CloseGate {
+    fn busy(&self) -> bool {
+        matches!(self.0.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+    }
+
+    fn begin_close(&self) -> bool {
+        match self.0.try_lock() {
+            Ok(mut closing) => {
+                *closing = true;
+                true
+            }
+            Err(std::sync::TryLockError::WouldBlock) => false,
+            Err(std::sync::TryLockError::Poisoned(_)) => true,
+        }
+    }
+
+    fn begin_install(&self) -> Result<std::sync::MutexGuard<'_, bool>> {
+        let closing = self
+            .0
+            .try_lock()
+            .map_err(|_| anyhow!("Another update is in progress"))?;
+        ensure!(!*closing, "VODKA is closing");
+        Ok(closing)
+    }
+}
+
+static CLOSE_GATE: CloseGate = CloseGate(std::sync::Mutex::new(false));
+
+pub(crate) fn begin_file_transaction() -> Result<std::sync::MutexGuard<'static, bool>> {
+    CLOSE_GATE.begin_install()
+}
+
+pub fn busy() -> bool {
+    CLOSE_GATE.busy()
+}
+
+pub fn begin_close() -> bool {
+    CLOSE_GATE.begin_close()
+}
+
+fn emit_progress(
+    app: &AppHandle,
+    stage: &str,
+    message: impl Into<String>,
+    bytes: u64,
+    total: Option<u64>,
+) {
     let _ = app.emit(
         "update-progress",
         UpdateProgress {
@@ -343,6 +526,26 @@ fn download_verified_zip(
         .asset_url
         .as_deref()
         .context("Release is missing vodka-rdna-win64.zip")?;
+    download_verified(
+        app,
+        client,
+        info,
+        dir,
+        asset_url,
+        ASSET_NAME,
+        info.asset_size,
+    )
+}
+
+fn download_verified(
+    app: &AppHandle,
+    client: &Client,
+    info: &UpdateInfo,
+    dir: &Path,
+    asset_url: &str,
+    asset_name: &str,
+    asset_size: Option<u64>,
+) -> Result<NamedTempFile> {
     ensure!(
         allowed_update_url(asset_url),
         "Refusing download from an unknown host"
@@ -362,7 +565,7 @@ fn download_verified_zip(
         "checking",
         format!("Fetching checksums for v{}…", info.latest_version),
         0,
-        info.asset_size,
+        asset_size,
     );
     let sums_resp = client
         .get(checksums_url)
@@ -374,26 +577,27 @@ fn download_verified_zip(
         sums_resp.status()
     );
     let sums_text = sums_resp.text().context("Reading SHA256SUMS.txt")?;
-    let expected_hash = parse_checksum(&sums_text, ASSET_NAME)
-        .with_context(|| format!("SHA256SUMS.txt did not contain a SHA-256 entry for {ASSET_NAME}"))?;
+    let expected_hash = parse_checksum(&sums_text, asset_name).with_context(|| {
+        format!("SHA256SUMS.txt did not contain a SHA-256 entry for {asset_name}")
+    })?;
 
     emit_progress(
         app,
         "downloading",
         format!("Downloading VODKA v{}…", info.latest_version),
         0,
-        info.asset_size,
+        asset_size,
     );
     let mut response = client
         .get(asset_url)
         .send()
-        .context("Downloading vodka-win64.zip")?;
+        .with_context(|| format!("Downloading {asset_name}"))?;
     ensure!(
         response.status().is_success(),
         "Update download returned HTTP {}",
         response.status()
     );
-    let total = response.content_length().or(info.asset_size);
+    let total = response.content_length().or(asset_size);
     if let Some(len) = total {
         ensure!(len <= MAX_RELEASE_ZIP, "Update archive exceeds size limit");
     }
@@ -444,7 +648,7 @@ fn download_verified_zip(
     let actual_hash = format!("{:x}", hasher.finalize());
     ensure!(
         actual_hash.eq_ignore_ascii_case(&expected_hash),
-        "SHA-256 mismatch for {ASSET_NAME}: expected {expected_hash}, got {actual_hash}"
+        "SHA-256 mismatch for {asset_name}: expected {expected_hash}, got {actual_hash}"
     );
 
     Ok(temp)
@@ -472,8 +676,8 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let second = iter.next();
     match (first, second) {
         (
-            "vodka.exe" | "vodka-znver5.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE" | "README.md"
-            | "README.zh-CN.md" | "CHANGELOG.md" | "play.ps1",
+            "vodka.exe" | "vodka-znver5.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE"
+            | "README.md" | "README.zh-CN.md" | "CHANGELOG.md" | "play.ps1",
             None,
         ) => Some(clean),
         ("scripts" | "licenses" | "shader-replace", Some(_)) => Some(clean),
@@ -481,7 +685,10 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
         // never its shaders (`created-shaders.bin` is made locally).
         ("pipelines-list", Some(name))
             if iter.next().is_none()
-                && matches!(name.as_os_str().to_str(), Some("created-pipelines.bin" | "quad-pipelines.txt")) =>
+                && matches!(
+                    name.as_os_str().to_str(),
+                    Some("created-pipelines.bin" | "quad-pipelines.txt")
+                ) =>
         {
             Some(clean)
         }
@@ -507,7 +714,12 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
 }
 
 fn clear_shader_cache_on_update(value: Option<&str>) -> bool {
-    value.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+    value.is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
 }
 
 fn clear_shader_and_pipeline_cache(cache_dir: &Path) -> Result<()> {
@@ -519,7 +731,9 @@ fn clear_shader_and_pipeline_cache(cache_dir: &Path) -> Result<()> {
         match fs::remove_dir_all(&path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error).with_context(|| format!("Clearing {}", path.display())),
+            Err(error) => {
+                return Err(error).with_context(|| format!("Clearing {}", path.display()));
+            }
         }
     }
     Ok(())
@@ -542,8 +756,7 @@ fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
     let parent = dest
         .parent()
         .context("Missing destination parent directory")?;
-    fs::create_dir_all(parent)
-        .with_context(|| format!("Creating folder {}", parent.display()))?;
+    fs::create_dir_all(parent).with_context(|| format!("Creating folder {}", parent.display()))?;
     let mut temp = NamedTempFile::new_in(parent)
         .with_context(|| format!("Creating temp file in {}", parent.display()))?;
     temp.write_all(bytes)
@@ -577,8 +790,8 @@ fn self_replace_executable(current_exe: &Path, new_bytes: &[u8]) -> Result<()> {
     let backup = append_suffix(current_exe, ".old");
 
     {
-        let mut f = File::create(&staged)
-            .with_context(|| format!("Staging {}", staged.display()))?;
+        let mut f =
+            File::create(&staged).with_context(|| format!("Staging {}", staged.display()))?;
         f.write_all(new_bytes)
             .with_context(|| format!("Writing {}", staged.display()))?;
         f.flush()?;
@@ -611,12 +824,19 @@ fn ensure_replaceable(path: &Path, touches: bool) -> Result<()> {
     if !touches || !path.is_file() {
         return Ok(());
     }
-    fs::OpenOptions::new().write(true).open(path).map(drop).with_context(|| {
-        format!(
-            "{} is in use — close the game before updating (nothing was changed)",
-            path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
-        )
-    })
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map(drop)
+        .with_context(|| {
+            format!(
+                "{} is in use — close the game before updating (nothing was changed)",
+                path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |n| n.to_string_lossy().into_owned()
+                )
+            )
+        })
 }
 
 /// Extract validated payload entries from `archive_file` into `install_dir`.
@@ -671,9 +891,15 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
     // or removes is free: a running game (either build) stops the update before any file
     // is written, not halfway with a new vodka.exe beside an old launcher.
     entries.sort_by_key(|(rel, _)| {
-        if rel == Path::new("vodka.exe") || rel == Path::new(crate::cpu::ZEN5) { 0 } else { 1 }
+        if rel == Path::new("vodka.exe") || rel == Path::new(crate::cpu::ZEN5) {
+            0
+        } else {
+            1
+        }
     });
-    let shipped_zen5 = entries.iter().any(|(rel, _)| rel == Path::new(crate::cpu::ZEN5));
+    let shipped_zen5 = entries
+        .iter()
+        .any(|(rel, _)| rel == Path::new(crate::cpu::ZEN5));
     let remove_zen5 = installed_vodka_exe && !shipped_zen5;
     for name in ["vodka.exe", crate::cpu::ZEN5] {
         let touched = entries.iter().any(|(rel, _)| rel == Path::new(name))
@@ -718,10 +944,62 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
     Ok((launcher_bytes, installed_vodka_exe))
 }
 
-/// Download, SHA-256 verify, extract, self-replace, and relaunch from vodka-rdna's newest GitHub release.
-pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Result<UpdateInfo> {
-    let info = check()?;
-    if !info.update_available {
+/// The `nr/` members of the neural rendering archive, written into `install_dir`.
+fn apply_nr_archive(archive_file: File, install_dir: &Path) -> Result<usize> {
+    let mut archive =
+        ZipArchive::new(archive_file).context("Opening the neural rendering archive")?;
+    let mut written = 0;
+    for i in 0..archive.len() {
+        let mut member = archive.by_index(i).context("Reading ZIP entry")?;
+        if member.is_dir() {
+            continue;
+        }
+        let normalized = member.name().replace('\\', "/");
+        let mut clean = PathBuf::new();
+        for comp in Path::new(&normalized).components() {
+            match comp {
+                Component::Normal(part) => clean.push(part),
+                _ => bail!("Unexpected path in {NR_ASSET_NAME}"),
+            }
+        }
+        if !clean.starts_with("nr") || clean.components().count() < 2 {
+            continue;
+        }
+        ensure!(
+            member.size() <= MAX_RELEASE_MEMBER,
+            "{} exceeds size limit",
+            clean.display()
+        );
+        let mut bytes = Vec::new();
+        member
+            .by_ref()
+            .take(MAX_RELEASE_MEMBER + 1)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("Extracting {}", clean.display()))?;
+        ensure!(
+            bytes.len() as u64 <= MAX_RELEASE_MEMBER,
+            "{} exceeded size limit",
+            clean.display()
+        );
+        write_atomic_file(&install_dir.join(&clean), &bytes)?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+/// Download, SHA-256 verify, extract, self-replace, and relaunch from vodka-rdna's newest
+/// GitHub release, or with `version` (a tag) that older release: a rollback.
+pub fn install_and_restart(
+    app: &AppHandle,
+    base: &Path,
+    core_exe: &Path,
+    version: Option<&str>,
+) -> Result<UpdateInfo> {
+    let info = match version {
+        Some(tag) => release_by_tag(tag)?,
+        None => check()?,
+    };
+    if version.is_none() && !info.update_available {
         bail!("VODKA v{} is already up to date", info.current_version);
     }
 
@@ -741,6 +1019,23 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
 
     let client = http_client(Duration::from_secs(300))?;
     let temp = download_verified_zip(app, &client, &info, &install_dir)?;
+    // The neural rendering library is optional: refresh it only where it is installed.
+    let nr = match info.nr_url.as_deref() {
+        Some(url) if install_dir.join("nr").is_dir() => {
+            match download_verified(app, &client, &info, &install_dir, url, NR_ASSET_NAME, None) {
+                Ok(file) => Some(file),
+                Err(error) => {
+                    eprintln!("Skipping {NR_ASSET_NAME}: {error:#}");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+
+    let _transaction = begin_file_transaction()?;
+    crate::save_import::before_update(base, &info.latest_version)
+        .context("Backing up saves before installing the update")?;
 
     emit_progress(
         app,
@@ -749,16 +1044,27 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
         0,
         None,
     );
-    let archive_file = temp.reopen().context("Reopening downloaded update archive")?;
+    let archive_file = temp
+        .reopen()
+        .context("Reopening downloaded update archive")?;
     let (launcher_bytes, installed_vodka_exe) = apply_archive(archive_file, &install_dir)?;
     drop(temp);
+    if let Some(nr) = nr {
+        let file = nr
+            .reopen()
+            .context("Reopening the neural rendering archive")?;
+        apply_nr_archive(file, &install_dir)?;
+    }
 
     // The runtime validates cache entries against shader and pipeline inputs.
     // Keep the player's caches unless they explicitly opt in to clearing them.
-    let clear_cache = clear_shader_cache_on_update(std::env::var(CLEAR_SHADER_CACHE_ON_UPDATE).ok().as_deref());
+    let clear_cache =
+        clear_shader_cache_on_update(std::env::var(CLEAR_SHADER_CACHE_ON_UPDATE).ok().as_deref());
     let cache_dir = match Config::load(base) {
         Ok(mut cfg) => {
-            if installed_vodka_exe && crate::config::migrate_core_exe(&mut cfg.paths, Some(&install_dir)) {
+            if installed_vodka_exe
+                && crate::config::migrate_core_exe(&mut cfg.paths, Some(&install_dir))
+            {
                 let _ = cfg.save(base);
             }
             Some(if cfg.paths.cache_dir.as_os_str().is_empty() {
@@ -776,7 +1082,13 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
         Err(_) => None,
     };
     if clear_cache {
-        emit_progress(app, "installing", "Clearing shader and pipeline cache (requested)…", 0, None);
+        emit_progress(
+            app,
+            "installing",
+            "Clearing shader and pipeline cache (requested)…",
+            0,
+            None,
+        );
         if !clear_shader_cache_best_effort(cache_dir.as_deref()) {
             emit_progress(
                 app,
@@ -807,14 +1119,12 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
     emit_progress(
         app,
         "restarting",
-        format!("Updated to v{} — restarting VODKA…", info.latest_version),
+        format!("Installed v{} - restarting VODKA...", info.latest_version),
         0,
         None,
     );
 
-    process::command(&relaunch_target)
-        .spawn()
-        .with_context(|| format!("Relaunching {}", relaunch_target.display()))?;
+    crate::instance::restart(app, &relaunch_target)?;
     app.exit(0);
     Ok(info)
 }
@@ -892,7 +1202,10 @@ mod tests {
         assert_eq!(parse_checksum(&text, ASSET_NAME).as_deref(), Some(hash));
         let star = format!("{} *dist/vodka-rdna-win64.zip\n", hash.to_uppercase());
         assert_eq!(parse_checksum(&star, ASSET_NAME).as_deref(), Some(hash));
-        assert_eq!(parse_checksum("badhash  vodka-rdna-win64.zip", ASSET_NAME), None);
+        assert_eq!(
+            parse_checksum("badhash  vodka-rdna-win64.zip", ASSET_NAME),
+            None
+        );
     }
 
     #[test]
@@ -927,9 +1240,16 @@ mod tests {
             apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
         assert!(installed_vodka);
         assert_eq!(launcher.as_deref(), Some(b"NEW-LAUNCHER".as_slice()));
-        assert_eq!(fs::read(dir.path().join("vodka.exe")).unwrap(), b"NEW-VODKA-CORE");
         assert_eq!(
-            fs::read(dir.path().join("shader-replace/0123456789abcdef.pixel.dxil")).unwrap(),
+            fs::read(dir.path().join("vodka.exe")).unwrap(),
+            b"NEW-VODKA-CORE"
+        );
+        assert_eq!(
+            fs::read(
+                dir.path()
+                    .join("shader-replace/0123456789abcdef.pixel.dxil")
+            )
+            .unwrap(),
             b"SHADER"
         );
         // User data untouched!
@@ -958,15 +1278,21 @@ mod tests {
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(file, b"local").unwrap();
         }
-        release_zip(&zip, &[
-            ("vodka.exe", b"updated"),
-            ("pipelines-list/created-pipelines.bin", b"shipped"),
-            (shader, b"foreign"),
-            (pipelines, b"foreign"),
-        ]);
+        release_zip(
+            &zip,
+            &[
+                ("vodka.exe", b"updated"),
+                ("pipelines-list/created-pipelines.bin", b"shipped"),
+                (shader, b"foreign"),
+                (pipelines, b"foreign"),
+            ],
+        );
         let (_, installed) = apply_archive(File::open(zip).unwrap(), dir.path()).unwrap();
         assert!(installed);
-        assert_eq!(fs::read(dir.path().join("pipelines-list/created-pipelines.bin")).unwrap(), b"shipped");
+        assert_eq!(
+            fs::read(dir.path().join("pipelines-list/created-pipelines.bin")).unwrap(),
+            b"shipped"
+        );
         for path in [shader, pipelines] {
             assert_eq!(fs::read(dir.path().join(path)).unwrap(), b"local");
         }
@@ -978,7 +1304,10 @@ mod tests {
         let zen5 = dir.path().join(crate::cpu::ZEN5);
         let zip_path = dir.path().join("release.zip");
 
-        release_zip(&zip_path, &[("vodka.exe", b"NEW-CORE"), (crate::cpu::ZEN5, b"NEW-ZEN5")]);
+        release_zip(
+            &zip_path,
+            &[("vodka.exe", b"NEW-CORE"), (crate::cpu::ZEN5, b"NEW-ZEN5")],
+        );
         apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
         assert_eq!(fs::read(&zen5).unwrap(), b"NEW-ZEN5");
 
@@ -986,7 +1315,10 @@ mod tests {
         release_zip(&zip_path, &[("vodka.exe", b"NEWER-CORE")]);
         apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
         assert!(!zen5.exists());
-        assert_eq!(fs::read(dir.path().join("vodka.exe")).unwrap(), b"NEWER-CORE");
+        assert_eq!(
+            fs::read(dir.path().join("vodka.exe")).unwrap(),
+            b"NEWER-CORE"
+        );
 
         // A release without vodka.exe (launcher only) leaves the game programs alone.
         fs::write(&zen5, b"KEPT").unwrap();
@@ -1007,10 +1339,23 @@ mod tests {
         fs::write(&core, b"OLD-CORE").unwrap();
         fs::write(&zen5, b"OLD-ZEN5").unwrap();
         let zip_path = dir.path().join("release.zip");
-        let hold = |path: &Path| fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap();
+        let hold = |path: &Path| {
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(path)
+                .unwrap()
+        };
 
         // The Zen 5 build running, a release with both: vodka.exe must stay as it was.
-        release_zip(&zip_path, &[("vodka.exe", b"NEW-CORE"), (crate::cpu::ZEN5, b"NEW-ZEN5"), ("README.md", b"NEW")]);
+        release_zip(
+            &zip_path,
+            &[
+                ("vodka.exe", b"NEW-CORE"),
+                (crate::cpu::ZEN5, b"NEW-ZEN5"),
+                ("README.md", b"NEW"),
+            ],
+        );
         let running = hold(&zen5);
         let error = apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap_err();
         assert!(format!("{error:#}").contains(crate::cpu::ZEN5), "{error:#}");
@@ -1019,7 +1364,10 @@ mod tests {
         assert!(!dir.path().join("README.md").exists());
 
         // The Zen 5 build running, a release without it (so it would be removed).
-        release_zip(&zip_path, &[("vodka.exe", b"NEW-CORE"), ("README.md", b"NEW")]);
+        release_zip(
+            &zip_path,
+            &[("vodka.exe", b"NEW-CORE"), ("README.md", b"NEW")],
+        );
         let running = hold(&zen5);
         assert!(apply_archive(File::open(&zip_path).unwrap(), dir.path()).is_err());
         drop(running);
@@ -1047,8 +1395,12 @@ mod tests {
             "https://objects.githubusercontent.com/abc/vodka-win64.zip"
         ));
         assert!(!allowed_update_url("http://github.com/skuza-oss/vodka"));
-        assert!(!allowed_update_url("https://mirror.example/attachments/0b5a598c-ceb8-453a-b96b-795148bcf850"));
+        assert!(!allowed_update_url(
+            "https://mirror.example/attachments/0b5a598c-ceb8-453a-b96b-795148bcf850"
+        ));
         assert!(!allowed_update_url("https://github.com.evil.example/x.zip"));
-        assert!(!allowed_update_url("https://evil.example.com/vodka-win64.zip"));
+        assert!(!allowed_update_url(
+            "https://evil.example.com/vodka-win64.zip"
+        ));
     }
 }

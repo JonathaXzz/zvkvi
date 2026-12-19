@@ -77,8 +77,12 @@ uint32_t record(const VnrFrame& in) {
     f.color_state = f.output_state = int(D3D12_RESOURCE_STATE_COMMON);
     f.width = in.width;
     f.height = in.height;
-    f.intensity = f.local_tone = f.local_structure = 1.0f;
-    f.skin_structure = -1.0f;
+    f.style = int(std::min(in.style, 2u));
+    f.intensity = std::clamp(in.intensity, 0.0f, 2.0f);
+    f.local_structure = std::clamp(in.local_structure, 0.0f, 2.0f);
+    f.local_tone = std::clamp(in.local_tone, 0.0f, 2.0f);
+    f.skin_structure = std::clamp(in.skin_structure, -1.0f, 1.0f);
+    f.automatic_mask = in.automatic_mask != 0;
     f.history_f16 = 1;
     f.style_grade = f.style_grade_accel = 1;
     f.motion = in.motion;

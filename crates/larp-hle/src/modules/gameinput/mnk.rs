@@ -1869,6 +1869,36 @@ fn lock_sprint() -> MutexGuard<'static, Sprint> {
     SPRINT.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The settings menu's share of the window's messages
+/// (`crate::settings::pointer`), with or without bindings: while F10 is
+/// open the arrow shows over the client area, and the left button, the
+/// moves and the wheel are the menu's, not the title's. A gesture under
+/// way ends with the focus. A rebind still hears every button first.
+fn settings_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
+    use crate::settings::pointer;
+    if matches!(message, wm::WM_KILLFOCUS | wm::WM_CANCELMODE | wm::WM_CAPTURECHANGED)
+        || (message == wm::WM_ACTIVATE && wparam & 0xffff == 0)
+        || (message == wm::WM_ACTIVATEAPP && wparam == 0)
+    {
+        pointer::cancel();
+    }
+    if !MENU_OPEN.load(Relaxed) || REBIND_CAPTURING.load(Acquire) {
+        return None;
+    }
+    match message {
+        wm::WM_SETCURSOR if (lparam & 0xFFFF) as u32 == wm::HTCLIENT => {
+            // SAFETY: plain Win32 calls on the window's thread; a system cursor.
+            unsafe { wm::SetCursor(wm::LoadCursorW(std::ptr::null_mut(), wm::IDC_ARROW)) };
+            Some(1)
+        }
+        wm::WM_MOUSEMOVE | wm::WM_MOUSEWHEEL | wm::WM_LBUTTONDOWN | wm::WM_LBUTTONUP | wm::WM_LBUTTONDBLCLK => {
+            pointer::window_message(hwnd, message, wparam, lparam);
+            Some(0)
+        }
+        _ => None,
+    }
+}
+
 /// The mouse was the menus' at the last poll.
 static UI_WAS_ON: AtomicBool = AtomicBool::new(false);
 /// Mouse buttons held since a menu let the mouse go: ignored until let go.
@@ -1879,6 +1909,9 @@ static SWALLOWED: AtomicU32 = AtomicU32::new(0);
 /// the cursor hidden over the client area while the look holds it. Every
 /// message but a hidden cursor's goes on to the window as before.
 pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
+    if let Some(handled) = settings_message(hwnd, message, wparam, lparam) {
+        return Some(handled);
+    }
     if !enabled() {
         return None;
     }
