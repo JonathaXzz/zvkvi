@@ -116,7 +116,11 @@ pub(crate) const ACCESS_SHADER_RESOURCE: u32 = 0x80;
 pub(crate) const ACCESS_INDIRECT_ARGUMENT: u32 = 0x200;
 pub(crate) const ACCESS_COPY_DEST: u32 = 0x400;
 pub(crate) const ACCESS_COPY_SOURCE: u32 = 0x800;
+const ACCESS_RTAS_READ: u32 = 0x4000;
+const ACCESS_RTAS_WRITE: u32 = 0x8000;
 const ACCESS_NO_ACCESS: u32 = 0x8000_0000;
+const SYNC_BUILD_RTAS: u32 = 0x80_0000;
+const SYNC_COPY_RTAS: u32 = 0x100_0000;
 // D3D12_BARRIER_LAYOUT values; 31 is the console's for a back buffer handed
 // to the display.
 pub(crate) const LAYOUT_UNDEFINED: u32 = u32::MAX;
@@ -1323,6 +1327,11 @@ pub(crate) enum Wait {
     CopyBetween,
     /// After a copy on the card.
     CopyAfter,
+    /// Before a copy of a ray-tracing structure (`crate::rt` `copied`, a
+    /// compaction or a clone), where [`rtas_copy_barrier`] holds.
+    StructureCopyBefore,
+    /// After a copy of a ray-tracing structure.
+    StructureCopyAfter,
     /// Before the byte dump's copies (`LARP_DUMP_DRAW_BYTES`).
     #[cfg(feature = "diagnostics")]
     Dump,
@@ -1337,7 +1346,15 @@ impl Wait {
     /// - Between the two copies through a list buffer: the first copy's
     ///   read of a range the second writes.
     /// - After a copy: its reads and writes before; anything after.
+    /// - Before a structure copy: the builds and copies of structures that
+    ///   wrote its source before; the copy's read after.
+    /// - After a structure copy: its write, and earlier builds, before;
+    ///   anything after.
     /// - Before the dump's copies: anything before; the copies after.
+    ///
+    /// The two structure waits name the copy's own sync. vkd3d-proton turns
+    /// that into Vulkan's acceleration-structure copy stage, which a UAV
+    /// barrier on the structure does not reach (see `crate::rt` `copied`).
     ///
     /// A global barrier whose access before is any (COMMON) has any after:
     /// D3D12 refuses another (the list does not close; vkd3d-proton takes
@@ -1347,6 +1364,14 @@ impl Wait {
             Wait::CopyBefore => Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
             Wait::CopyBetween => Global { sync: [SYNC_COPY, SYNC_COPY], access: [ACCESS_COPY_SOURCE, ACCESS_COPY_DEST] },
             Wait::CopyAfter => Global { sync: [SYNC_COPY, SYNC_ALL], access: [ACCESS_COPY_SOURCE | ACCESS_COPY_DEST, ACCESS_COMMON] },
+            Wait::StructureCopyBefore => Global {
+                sync: [SYNC_BUILD_RTAS | SYNC_COPY_RTAS, SYNC_COPY_RTAS],
+                access: [ACCESS_RTAS_WRITE, ACCESS_RTAS_READ],
+            },
+            Wait::StructureCopyAfter => Global {
+                sync: [SYNC_COPY_RTAS | SYNC_BUILD_RTAS, SYNC_ALL],
+                access: [ACCESS_RTAS_WRITE, ACCESS_COMMON],
+            },
             #[cfg(feature = "diagnostics")]
             Wait::Dump => Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
         }
@@ -1358,6 +1383,8 @@ impl Wait {
             Wait::CopyBefore => "before a copy on the card",
             Wait::CopyBetween => "between the copies through a list buffer",
             Wait::CopyAfter => "after a copy on the card",
+            Wait::StructureCopyBefore => "before a copy of a ray-tracing structure",
+            Wait::StructureCopyAfter => "after a copy of a ray-tracing structure",
             Wait::Dump => "before the dump's copies of the draw above",
         }
     }
@@ -1368,9 +1395,40 @@ impl Wait {
             Wait::CopyBefore => stats::SITE_COPY_BEFORE,
             Wait::CopyBetween => stats::SITE_COPY_BETWEEN,
             Wait::CopyAfter => stats::SITE_COPY_AFTER,
+            Wait::StructureCopyBefore => stats::SITE_STRUCTURE_COPY_BEFORE,
+            Wait::StructureCopyAfter => stats::SITE_STRUCTURE_COPY_AFTER,
             Wait::Dump => stats::SITE_DUMP,
         }
     }
+}
+
+/// A recording switch's word: on, off, or none (the platform's default).
+fn recording_switch(name: &str, value: Option<&str>) -> Option<bool> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "0" | "off" | "false" | "no" => Some(false),
+        "1" | "on" | "true" | "yes" => Some(true),
+        "" => None,
+        word => {
+            tracing::warn!(name, value = word, "unknown switch word, using the platform default");
+            None
+        }
+    }
+}
+
+fn rtas_copy_barrier_for(wine: bool, value: Option<&str>) -> bool {
+    recording_switch("LARP_RTAS_COPY_BARRIER", value).unwrap_or(wine)
+}
+
+/// Whether copies of ray-tracing structures are bracketed with
+/// [`Wait::StructureCopyBefore`] and [`Wait::StructureCopyAfter`]: under
+/// Wine (vkd3d-proton) by default, where the UAV barriers on the
+/// structures' buffers can miss Vulkan's structure copy stage (reported GPU
+/// hangs); `LARP_RTAS_COPY_BARRIER` (`1`/`0`) sets it on either platform.
+pub(crate) fn rtas_copy_barrier() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        rtas_copy_barrier_for(crate::host::on_wine(), std::env::var("LARP_RTAS_COPY_BARRIER").ok().as_deref())
+    })
 }
 
 /// Records the wait after an indirect-argument clamp on `list`'s scratch
@@ -1546,8 +1604,8 @@ fn compute_global_side(sync: u32, access: u32) -> (u32, u32) {
     }
     // Valid on COMPUTE global barriers: COMMON(0), CONSTANT_BUFFER(0x2), UAV(0x10),
     // SRV(0x80), INDIRECT_ARGUMENT(0x200), COPY_DEST(0x400), COPY_SOURCE(0x800),
-    // RTAS_READ(0x100000), RTAS_WRITE(0x200000).
-    const VALID: u32 = 0x2 | 0x10 | 0x80 | 0x200 | 0x400 | 0x800 | 0x10_0000 | 0x20_0000;
+    // RTAS_READ(0x4000), RTAS_WRITE(0x8000).
+    const VALID: u32 = 0x2 | 0x10 | 0x80 | 0x200 | 0x400 | 0x800 | ACCESS_RTAS_READ | ACCESS_RTAS_WRITE;
     if access == ACCESS_COMMON {
         return (sync, ACCESS_COMMON);
     }
@@ -2140,7 +2198,9 @@ pub(crate) mod stats {
     pub(crate) const TWINS_IN: usize = 31;
     pub(crate) const TWINS_OUT: usize = 32;
     pub(crate) const TWINS_NOT: usize = 33;
-    const COUNTERS: usize = 34;
+    pub(crate) const SITE_STRUCTURE_COPY_BEFORE: usize = 34;
+    pub(crate) const SITE_STRUCTURE_COPY_AFTER: usize = 35;
+    const COUNTERS: usize = 36;
 
     static COUNT: [AtomicU64; COUNTERS] = [const { AtomicU64::new(0) }; COUNTERS];
     /// All entries by their four values, and buffer entries by object.
@@ -2318,14 +2378,16 @@ pub(crate) mod stats {
         );
         tracing::debug!(
             "  host barrier calls per frame by site: {:.1} for the title's groups, {:.1} before, {:.1} between and \
-             {:.1} after copies on the card, {:.1} before the dump's copies, {:.1} for pipeline syncs, {:.1} after a \
-             clamp; {:.1} of these between \
+             {:.1} after copies on the card, {:.1} before and {:.1} after copies of ray-tracing structures, {:.1} \
+             before the dump's copies, {:.1} for pipeline syncs, {:.1} after a clamp; {:.1} of these between \
              two draws of one target set in a host list (an upper bound on the render passes they end); pipeline \
              syncs seen: {:.1} 0x420, {:.1} 0x418",
             c[SITE_TITLE],
             c[SITE_COPY_BEFORE],
             c[SITE_COPY_BETWEEN],
             c[SITE_COPY_AFTER],
+            c[SITE_STRUCTURE_COPY_BEFORE],
+            c[SITE_STRUCTURE_COPY_AFTER],
             c[SITE_DUMP],
             c[SITE_SYNC],
             c[SITE_CLAMP_AFTER],
@@ -2333,6 +2395,56 @@ pub(crate) mod stats {
             c[SYNC_420],
             c[SYNC_418],
         );
+    }
+}
+
+#[cfg(test)]
+mod structure_copy_tests {
+    use super::*;
+
+    #[test]
+    fn structure_copy_waits_name_the_copy_stage() {
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
+            D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
+            D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+            D3D12_BARRIER_SYNC_COPY_RAYTRACING_ACCELERATION_STRUCTURE,
+        };
+        assert_eq!(SYNC_BUILD_RTAS, D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE.0 as u32);
+        assert_eq!(SYNC_COPY_RTAS, D3D12_BARRIER_SYNC_COPY_RAYTRACING_ACCELERATION_STRUCTURE.0 as u32);
+        assert_eq!(ACCESS_RTAS_READ, D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ.0 as u32);
+        assert_eq!(ACCESS_RTAS_WRITE, D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE.0 as u32);
+
+        // Before: earlier structure builds and copies, then the copy's read.
+        let before = Wait::StructureCopyBefore.global();
+        assert_eq!(before.sync[0] & (SYNC_BUILD_RTAS | SYNC_COPY_RTAS), SYNC_BUILD_RTAS | SYNC_COPY_RTAS);
+        assert_eq!(before.sync[1], SYNC_COPY_RTAS);
+        assert_eq!(before.access, [ACCESS_RTAS_WRITE, ACCESS_RTAS_READ]);
+
+        // After: the copy's write, then anything later on the queue.
+        let after = Wait::StructureCopyAfter.global();
+        assert_eq!(after.sync[0] & SYNC_COPY_RTAS, SYNC_COPY_RTAS);
+        assert_eq!(after.sync[1], SYNC_ALL);
+        assert_eq!(after.access, [ACCESS_RTAS_WRITE, ACCESS_COMMON]);
+        // A compute list keeps them as they are.
+        let same = |a: &Global, b: &Global| a.sync == b.sync && a.access == b.access;
+        assert!(same(&sanitize_compute_global(&before), &before));
+        assert!(same(&sanitize_compute_global(&after), &after));
+    }
+
+    #[test]
+    fn the_copy_switch_defaults_to_wine_and_takes_overrides_on_both_platforms() {
+        for wine in [false, true] {
+            for value in [None, Some(""), Some("unknown")] {
+                assert_eq!(rtas_copy_barrier_for(wine, value), wine);
+            }
+            for off in ["0", "off", "false", "no", " OFF ", "0 "] {
+                assert!(!rtas_copy_barrier_for(wine, Some(off)));
+            }
+            for on in ["1", "on", "true", "yes", " Yes ", " on"] {
+                assert!(rtas_copy_barrier_for(wine, Some(on)));
+            }
+        }
     }
 }
 

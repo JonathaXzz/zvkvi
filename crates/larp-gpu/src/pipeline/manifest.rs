@@ -52,7 +52,9 @@ const RECORD: usize = 32;
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
 /// diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 76] = [
+const RUNTIME_ONLY: [&str; 77] = [
+    // Structure copy waits (`crate::barriers::rtas_copy_barrier`): recording only.
+    "LARP_RTAS_COPY_BARRIER",
     "LARP_FG_PACING",
     "LARP_KEEP_SRV_LAYOUT",
     "LARP_UPLOAD_ARENA_SHARED",

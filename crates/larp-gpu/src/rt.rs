@@ -2883,7 +2883,9 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         l.note_rt_write();
         unsafe {
             l4.ResourceBarrier(&pre_barriers[..pre_len]);
-            l4.CopyRaytracingAccelerationStructure(gpu, from_gpu, how);
+            structure_copies(crate::barriers::rtas_copy_barrier(), |wait| crate::barriers::wait(l, wait), || {
+                l4.CopyRaytracingAccelerationStructure(gpu, from_gpu, how);
+            });
         }
         if let (Some(f), Some(r)) = (&from_range, &range) {
             let copies = &ready.copies;
@@ -4797,8 +4799,39 @@ fn pre_copy_uav_targets<T: Copy + Eq>(from: T, dest: T, pool: Option<T>) -> ([T;
     (out, len)
 }
 
+/// Brackets structure `copies` with the waits that name the structure copy
+/// stage, where `enabled` ([`crate::barriers::rtas_copy_barrier`]: under
+/// Wine, the scoped UAV barriers around the copy can miss Vulkan's
+/// acceleration-structure copy stage). Inside the UAV barriers, before
+/// anything that reads the copy; no resource changes state.
+#[inline]
+fn structure_copies(enabled: bool, mut emit: impl FnMut(crate::barriers::Wait), copies: impl FnOnce()) {
+    if enabled {
+        emit(crate::barriers::Wait::StructureCopyBefore);
+    }
+    copies();
+    if enabled {
+        emit(crate::barriers::Wait::StructureCopyAfter);
+    }
+}
+
 #[cfg(test)]
 mod pre_copy_uav_targets_tests {
+    #[test]
+    fn switch_brackets_structure_copies_with_enhanced_waits() {
+        use crate::barriers::Wait::{StructureCopyAfter, StructureCopyBefore};
+        for enabled in [false, true] {
+            let events = std::cell::RefCell::new(Vec::new());
+            super::structure_copies(enabled, |w| events.borrow_mut().push(Some(w)), || events.borrow_mut().push(None));
+            let events = events.into_inner();
+            if enabled {
+                assert!(events == [Some(StructureCopyBefore), None, Some(StructureCopyAfter)]);
+            } else {
+                assert!(events == [None]);
+            }
+        }
+    }
+
     #[test]
     fn pre_copy_uav_targets_includes_dest_and_positions_pool_without_duplicates() {
         use super::pre_copy_uav_targets;
