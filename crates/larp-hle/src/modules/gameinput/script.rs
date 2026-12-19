@@ -10,19 +10,31 @@
 //! ```text
 //! <when> <what>
 //! <when>: <seconds>s since the process started | f<frame> (frames begun)
+//!         | w<seconds> since the world came up (the title's first in-game
+//!         tick, `crate::world`): the same moment of play however long
+//!         compiling and loading took
 //! <what>: press <button> [<ms>]   down, held <ms> (150), up
 //!         down <button> | up <button>
 //!         stick <l|r> <x> <y>     -1 to 1, up positive; held until the
 //!                                 next; 0 0 hands it back to the host
 //!         trigger <l|r> <v>       0 to 1; 0 hands it back to the host
+//!         until-world <button> <ms>  press it every <ms> until the world
+//!                                 is up (gets past the start screen)
+//!         shot <name>             the next presented frame saved as
+//!                                 <LARP_INPUT_SCRIPT_OUT>\<name>.png
+//!         mark <label>            `# <label>` in the LARP_FRAMETIMES file:
+//!                                 the times after it are that segment
+//!         done                    writes <LARP_INPUT_SCRIPT_OUT>\done, for
+//!                                 a runner waiting on the script
 //! ```
 //!
 //! Buttons: A, B, X, Y, MENU, VIEW, UP, DOWN, LEFT, RIGHT, LEFT_SHOULDER,
 //! RIGHT_SHOULDER, LEFT_STICK, RIGHT_STICK (any case). Each step happens
 //! once, at the first poll at or after its moment; steps due at the same
 //! poll happen in file order. A bad line refuses the whole script.
+//! `scripts/test-route.ps1` runs scenes with these.
 
-use std::fmt;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use super::{
@@ -30,7 +42,11 @@ use super::{
     RIGHT_STICK, Source, UP, VIEW, X, Y,
 };
 
-const BUTTONS: [(&str, u32); 14] = [
+pub(super) mod steps;
+
+use steps::{PRESS, Step, What, When};
+
+pub(super) const BUTTONS: [(&str, u32); 14] = [
     ("A", A),
     ("B", B),
     ("X", X),
@@ -47,124 +63,18 @@ const BUTTONS: [(&str, u32); 14] = [
     ("RIGHT_STICK", RIGHT_STICK),
 ];
 
-const PRESS: Duration = Duration::from_millis(150);
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum When {
-    Seconds(Duration),
-    Frame(u64),
+/// The folder `shot` and `done` write to, if set.
+fn out_folder() -> Option<PathBuf> {
+    std::env::var_os("LARP_INPUT_SCRIPT_OUT")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum What {
-    Press(u32, Duration),
-    Down(u32),
-    Up(u32),
-    /// Left (0) or right (1), x, y.
-    Stick(usize, f32, f32),
-    Trigger(usize, f32),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Step {
-    when: When,
-    what: What,
-}
-
-fn button_name(bit: u32) -> &'static str {
-    BUTTONS.iter().find(|b| b.1 == bit).map_or("?", |b| b.0)
-}
-
-fn side_name(side: usize) -> &'static str {
-    if side == 0 { "l" } else { "r" }
-}
-
-impl fmt::Display for What {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {
-            What::Press(b, held) => write!(f, "press {} {} ms", button_name(b), held.as_millis()),
-            What::Down(b) => write!(f, "down {}", button_name(b)),
-            What::Up(b) => write!(f, "up {}", button_name(b)),
-            What::Stick(s, x, y) => write!(f, "stick {} {x} {y}", side_name(s)),
-            What::Trigger(s, v) => write!(f, "trigger {} {v}", side_name(s)),
-        }
-    }
-}
-
-fn when(word: &str) -> Result<When, String> {
-    if let Some(frame) = word.strip_prefix('f') {
-        frame
-            .parse()
-            .map(When::Frame)
-            .map_err(|_| format!("bad frame `{word}`"))
-    } else if let Some(seconds) = word.strip_suffix('s') {
-        seconds
-            .parse::<f64>()
-            .ok()
-            .filter(|s| *s >= 0.0)
-            .and_then(|s| Duration::try_from_secs_f64(s).ok())
-            .map(When::Seconds)
-            .ok_or_else(|| format!("bad time `{word}`"))
-    } else {
-        Err(format!("`{word}` is no time (`<seconds>s` or `f<frame>`)"))
-    }
-}
-
-fn button(word: &str) -> Result<u32, String> {
-    BUTTONS
-        .iter()
-        .find(|b| b.0.eq_ignore_ascii_case(word))
-        .map(|b| b.1)
-        .ok_or_else(|| format!("unknown button `{word}`"))
-}
-
-fn side(word: &str) -> Result<usize, String> {
-    match word {
-        "l" | "L" => Ok(0),
-        "r" | "R" => Ok(1),
-        _ => Err(format!("`{word}` is neither l nor r")),
-    }
-}
-
-fn level(word: &str, low: f32) -> Result<f32, String> {
-    word.parse::<f32>()
-        .ok()
-        .filter(|v| (low..=1.0).contains(v))
-        .ok_or_else(|| format!("`{word}` is not a number from {low} to 1"))
-}
-
-fn what(words: &[&str]) -> Result<What, String> {
-    Ok(match words {
-        ["press", b] => What::Press(button(b)?, PRESS),
-        ["press", b, ms] => {
-            let ms = ms
-                .parse::<u64>()
-                .ok()
-                .filter(|&ms| ms > 0)
-                .ok_or_else(|| format!("`{ms}` is no hold in milliseconds"))?;
-            What::Press(button(b)?, Duration::from_millis(ms))
-        }
-        ["down", b] => What::Down(button(b)?),
-        ["up", b] => What::Up(button(b)?),
-        ["stick", s, x, y] => What::Stick(side(s)?, level(x, -1.0)?, level(y, -1.0)?),
-        ["trigger", s, v] => What::Trigger(side(s)?, level(v, 0.0)?),
-        _ => return Err("not a step (press, down, up, stick, trigger)".into()),
-    })
-}
-
-/// The steps of a script, or the first bad line (from 1) and what is wrong.
-fn parse(text: &str) -> Result<Vec<Step>, (usize, String)> {
-    let mut steps = Vec::new();
-    for (i, line) in text.lines().enumerate() {
-        let line = line.split('#').next().unwrap_or_default();
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let Some((first, rest)) = words.split_first() else {
-            continue;
-        };
-        let step = when(first).and_then(|when| what(rest).map(|what| Step { when, what }));
-        steps.push(step.map_err(|e| (i + 1, e))?);
-    }
-    Ok(steps)
+/// An `until-world` under way: the button, how often, the next press.
+struct Repeat {
+    bit: u32,
+    every: Duration,
+    next: Instant,
 }
 
 /// The host's input with the script's pad on host slot 0.
@@ -178,6 +88,8 @@ struct Scripted {
     releases: Vec<(Instant, u32)>,
     sticks: [Option<(f32, f32)>; 2],
     triggers: [Option<f32>; 2],
+    repeat: Option<Repeat>,
+    out: Option<PathBuf>,
 }
 
 impl Scripted {
@@ -193,6 +105,17 @@ impl Scripted {
             }
             !due
         });
+        let world = crate::world::since();
+        if let Some(r) = &mut self.repeat {
+            if world.is_some() {
+                tracing::info!("input script: the world is up; until-world presses end");
+                self.repeat = None;
+            } else if now >= r.next {
+                self.buttons |= r.bit;
+                self.releases.push((now + PRESS, r.bit));
+                r.next = now + r.every;
+            }
+        }
         if self.pending.is_empty() {
             return;
         }
@@ -201,15 +124,17 @@ impl Scripted {
         let due = |s: &Step| match s.when {
             When::Seconds(at) => elapsed >= at,
             When::Frame(at) => frame >= at,
+            When::World(at) => world.is_some_and(|w| w >= at),
         };
         let (due, left): (Vec<Step>, Vec<Step>) =
             std::mem::take(&mut self.pending).into_iter().partition(due);
         self.pending = left;
         for step in due {
-            tracing::debug!(
-                "input script: frame {frame}, {:.1} s: {}",
+            tracing::info!(
+                "input script: frame {frame}, {:.2} s, world {}: {}",
                 elapsed.as_secs_f64(),
-                step.what
+                world.map_or_else(|| "-".into(), |w| format!("{:.2} s", w.as_secs_f64())),
+                steps::describe(&step.what, &BUTTONS)
             );
             match step.what {
                 What::Press(bit, held) => {
@@ -220,6 +145,33 @@ impl Scripted {
                 What::Up(bit) => self.buttons &= !bit,
                 What::Stick(s, x, y) => self.sticks[s] = (x != 0.0 || y != 0.0).then_some((x, y)),
                 What::Trigger(s, v) => self.triggers[s] = (v != 0.0).then_some(v),
+                What::UntilWorld(bit, every) => {
+                    if world.is_none() {
+                        self.repeat = Some(Repeat {
+                            bit,
+                            every,
+                            next: now,
+                        });
+                    }
+                }
+                What::Shot(name) => match &self.out {
+                    Some(out) => larp_gpu::capture::shoot(out.join(format!("{name}.png"))),
+                    None => tracing::warn!(
+                        "input script: shot {name} not taken; LARP_INPUT_SCRIPT_OUT is unset"
+                    ),
+                },
+                What::Mark(label) => larp_gpu::frametimes::mark(&label),
+                What::Done => match &self.out {
+                    Some(out) => {
+                        if let Err(e) = std::fs::write(out.join("done"), format!("frame {frame}\n"))
+                        {
+                            tracing::warn!(%e, "input script: done not written");
+                        }
+                    }
+                    None => tracing::info!(
+                        "input script: done (LARP_INPUT_SCRIPT_OUT unset, nothing written)"
+                    ),
+                },
             }
         }
     }
@@ -314,9 +266,24 @@ pub(super) fn wrap(host: Box<dyn Source>) -> Box<dyn Source> {
             return host;
         }
     };
-    match parse(&text) {
+    match steps::parse(&text, &BUTTONS) {
         Ok(steps) => {
             let started = process_start();
+            let out = out_folder();
+            if let Some(out) = &out
+                && let Err(e) = std::fs::create_dir_all(out)
+            {
+                tracing::warn!(path = %out.display(), %e, "input script: LARP_INPUT_SCRIPT_OUT not made");
+            }
+            let world_steps = steps.iter().any(|s| {
+                matches!(s.when, When::World(_)) || matches!(s.what, What::UntilWorld(..))
+            });
+            if world_steps && !crate::world::hooked() {
+                tracing::warn!(
+                    "input script: this build has no in-game tick hook, so its w steps never happen \
+                     and until-world presses never end"
+                );
+            }
             tracing::info!(
                 path = %path.display(),
                 steps = steps.len(),
@@ -331,6 +298,8 @@ pub(super) fn wrap(host: Box<dyn Source>) -> Box<dyn Source> {
                 releases: Vec::new(),
                 sticks: [None; 2],
                 triggers: [None; 2],
+                repeat: None,
+                out,
             })
         }
         Err((line, e)) => {

@@ -48,6 +48,9 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         ticked();
         let b = since().expect("ticked");
-        assert!(b >= a + Duration::from_millis(5), "a second tick does not restart the clock");
+        assert!(
+            b >= a + Duration::from_millis(5),
+            "a second tick does not restart the clock"
+        );
     }
 }
