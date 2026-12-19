@@ -88,11 +88,11 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
         ),
         "upscaler_sharpening" => (
             "超分锐化",
-            "超分画面锐化强度 (关至 1.0)：DLSS 下使用 RCAS/CAS，FSR 下使用自带 RCAS。",
+            "超分画面锐化强度 (关至 1.0)：DLSS/XeSS 下使用所选滤镜，FSR 下使用自带 RCAS (选 NIS 时改用 NIS)。",
         ),
         "upscaler_sharpener" => (
-            "DLSS 锐化器",
-            "DLSS 锐化滤镜：AMD RCAS (防振铃+降噪，默认) 或 AMD CAS (对比度自适应微对比度)。实时生效。",
+            "锐化滤镜",
+            "AMD RCAS (防振铃+降噪，默认) 或 NVIDIA NIS 适用于 DLSS、XeSS 和 FSR；AMD CAS (对比度自适应微对比度) 仅适用于 DLSS/XeSS。实时生效。",
         ),
         "fsr_version" => (
             "FSR 版本",

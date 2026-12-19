@@ -2898,6 +2898,7 @@ mod pace_tests {
     #[test]
     fn clamp_step_bounds_low_fps_and_spikes() {
         assert_eq!(clamp_step(Duration::from_millis(1)), Duration::from_millis(4));
+        assert_eq!(clamp_step(Duration::from_micros(8_333)), Duration::from_micros(8_333));
         assert_eq!(clamp_step(Duration::from_micros(33_333)), Duration::from_micros(33_333));
         assert_eq!(clamp_step(Duration::from_micros(66_667)), Duration::from_micros(66_667));
         assert_eq!(clamp_step(Duration::from_millis(120)), Duration::from_millis(120));
@@ -2906,8 +2907,10 @@ mod pace_tests {
 
     #[test]
     fn anchor_wait_cap_keeps_kept_before_next_present() {
-        // 15 FPS (~66.7 ms), 30 FPS (~33.3 ms), 60 FPS (~16.7 ms), and clamped 160 ms.
+        // 15 FPS (~66.7 ms), 30 FPS (~33.3 ms), 60 FPS (~16.7 ms), the 120 FPS
+        // cap (~8.3 ms), and clamped 160 ms.
         for interval in [
+            Duration::from_micros(8_333),
             Duration::from_micros(16_667),
             Duration::from_micros(33_333),
             Duration::from_micros(66_667),
