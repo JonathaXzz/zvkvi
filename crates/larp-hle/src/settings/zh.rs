@@ -101,7 +101,7 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
         ),
         "frame_generation" => (
             "帧生成",
-            "在游戏帧之间生成插帧 (2x 至 4x；FSR 为 2x；XeSS 为 2x 至 4x，N/A 卡需 XeSS SDK 3.0.2 的 libxess_fg.dll 1.3.1.78；XeSS 运行时可即时切换)。需开启 DLSS/FSR/XeSS 超分。",
+            "在游戏帧之间生成插帧 (2x 至 4x；FSR 为 2x；XeSS 运行时可即时切换)。需开启 DLSS/FSR/XeSS 超分。",
         ),
         "frame_generator" => (
             "帧生成器",
