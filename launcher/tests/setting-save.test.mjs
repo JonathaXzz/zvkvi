@@ -157,8 +157,8 @@ test('switching from XeSS 4x to Auto on Intel saves the FSR limit with the gener
   assert.deepEqual(app.batch, { frame_generator: 'default', frame_generation: '2x' })
 })
 
-test('Auto on AMD, explicit FSR and XeSS off Intel clamp high multipliers', () => {
-  for (const [gpu, generator] of [[amd, 'default'], [intel, 'fsr'], [nvidia, 'xess']]) {
+test('Auto on AMD and explicit FSR clamp high multipliers', () => {
+  for (const [gpu, generator] of [[amd, 'default'], [intel, 'fsr'], [nvidia, 'fsr']]) {
     const app = launcher(gpu, { frame_generator: 'dlss', frame_generation: '3x' })
     app.saveTitleSetting('frame_generator', generator)
     assert.deepEqual(app.batch, { frame_generator: generator, frame_generation: '2x' })
@@ -169,7 +169,7 @@ test('Auto on AMD, explicit FSR and XeSS off Intel clamp high multipliers', () =
 test('Auto preserves the multiplier on NVIDIA and unknown GPUs, and valid choices stay untouched', () => {
   for (const [gpu, generator, amount] of [
     [nvidia, 'default', '4x'], [undefined, 'default', '4x'], [{ gpu: 'Unknown' }, 'default', '4x'],
-    [intel, 'xess', '4x'], [amd, 'default', '2x'], [amd, 'default', 'off'],
+    [intel, 'xess', '4x'], [nvidia, 'xess', '4x'], [amd, 'xess', '3x'], [amd, 'default', '2x'], [amd, 'default', 'off'],
   ]) {
     const app = launcher(gpu, { frame_generator: 'dlss', frame_generation: amount })
     app.saveTitleSetting('frame_generator', generator)

@@ -69,6 +69,10 @@ test('each editable launcher, title, path and binding setting has exactly one se
     ...actions, ...Object.keys(bindingDefaults),
     'theme', 'palette', 'language', 'uiScale', 'version', 'experimental', 'keybinds', 'preset', 'driverProfile',
     'rememberWindowState', 'desktopShortcut',
+    // vodka-rdna: the hardware-gated tier cards and the custom environment variables.
+    'graphicsPreset', 'customEnv', 'neuralModel', 'neuralReset',
+    // Upstream rows this core does not define yet: they hide until it does.
+    ...['panel_scale', 'perf_alerts'].filter(key => !definitions.some(def => def.key === key)),
   ]
   const keys = sections.flatMap(s => s.keys)
   assert.equal(keys.length, new Set(keys).size)
