@@ -201,7 +201,8 @@ pub fn title_lists(width: u32, height: u32) -> bool {
 /// for a `width` x `height` output, for the back-buffer budget: 3840x2160
 /// for the sizes it lists; for any other, the size `larp-ultrawide` lays
 /// the UI out at (4K proportions: at least 3840x2160 both ways, so
-/// 3840x2400 at 16:10), which on Series S its patches size the plane's
+/// 3840x2400 at 16:10, and 1% more where the output is that big already:
+/// 3878x2424 at 3840x2400), which on Series S its patches size the plane's
 /// target to. (`uiResolution` itself stays 3840x2160: `larp_hle`
 /// `ui_layout`.)
 pub fn ui_plane(width: u32, height: u32) -> (u32, u32) {
@@ -213,9 +214,15 @@ pub fn ui_plane(width: u32, height: u32) -> (u32, u32) {
         .max(3840.0 / w)
         .max(1.0)
         .min(16384.0 / w.max(h));
-    if (k - 1.0).abs() <= 1e-3 {
+    // Its `hud_k` since v0.1.11: off 16:9, an output already at 4K proportions takes the scaled
+    // UI path too, which keeps the pause map's cursor ring centred.
+    let k = if (k - 1.0).abs() > 1e-3 {
+        k
+    } else if u64::from(width) * 9 == u64::from(height) * 16 {
         return (width, height);
-    }
+    } else {
+        1.01
+    };
     ((w * k).round() as u32, (h * k).round() as u32)
 }
 
@@ -938,7 +945,10 @@ mod tests {
         }
         assert_eq!(ui_plane(2560, 1600), (3840, 2400));
         assert_eq!(ui_plane(1920, 1200), (3840, 2400));
-        assert_eq!(ui_plane(3840, 2400), (3840, 2400));
+        // At 4K proportions already: 1% more off 16:9, as it is at 16:9.
+        assert_eq!(ui_plane(3840, 2400), (3878, 2424));
+        assert_eq!(ui_plane(5120, 2160), (5171, 2182));
+        assert_eq!(ui_plane(5120, 2880), (5120, 2880));
         assert_eq!(ui_plane(1920, 1080), (3840, 2160));
         assert_eq!(output_choice(" 2560x1600 "), Some((2560, 1600)));
         assert!(!title_lists(2560, 1600));
