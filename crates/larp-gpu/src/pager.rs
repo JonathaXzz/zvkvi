@@ -841,7 +841,14 @@ impl State {
     /// becomes a small page first, all of its slots handed out; a small page
     /// emptied goes back, and takes 64 KiB from the title's count. Returns the
     /// resulting contiguous free slot run on the touched small-page class.
-    fn unslot(&mut self, t: &Locked, address: usize, n: u32, what: &str) -> FreedSlots {
+    fn unslot(
+        &mut self,
+        t: &Locked,
+        address: usize,
+        n: u32,
+        what: &str,
+        ranges: Option<&mut Vec<(u64, u64)>>,
+    ) -> FreedSlots {
         let Some(page) = self.page_of(address) else {
             breach(format_args!("{what}: {address:#x} is outside the arena; nothing is given back"));
             return FreedSlots::default();
@@ -881,6 +888,14 @@ impl State {
             return FreedSlots::default();
         }
         s.used &= !mask;
+        // A valid release can reuse these slots before the whole page goes
+        // back: the placed textures there are evicted (`free_map`). Refused
+        // allocations were never published to the title.
+        if s.gpu
+            && let Some(ranges) = ranges
+        {
+            ranges.push((address as u64, u64::from(n) * SLOT as u64));
+        }
         // The buffers whose memory lies in the slots have their pieces
         // released, and the ray-tracing structures named in them end.
         crate::pieces::released(address, (n as usize) << 12);
@@ -1241,7 +1256,7 @@ unsafe fn alloc_map_locked_inner(t: &Locked, st: &mut State, map: *mut u8) -> Re
             // SAFETY: as above.
             let at = unsafe { chunk(map, i).add(1).read_unaligned() } as usize;
             if s < BIG {
-                let _ = st.unslot(t, at, slots_for(s), "a refused map's hand-out back");
+                let _ = st.unslot(t, at, slots_for(s), "a refused map's hand-out back", None);
             } else {
                 let kind = if i >= virtuals { Kind::Gpu } else { Kind::Cpu };
                 let _ = st.unblock(at, round64k(s), kind, "a refused map's hand-out back");
@@ -1281,10 +1296,15 @@ fn slots_for(size: u64) -> u32 {
 /// # Safety
 /// As [`alloc_map`].
 pub unsafe fn free_map(map: *mut u8) {
+    // Placed textures in the freed GPU memory (`crate::resource`): detached
+    // under the locks, told and retired only after both are let go
+    // (declared first, so it drops last even on an early return).
+    let mut placed = crate::resource::PlacedEvicted::new();
     let t = Locked::take();
     // SAFETY: the map's header, by the contract.
     let (mut virtuals, physicals, kept) =
         unsafe { (usize::from(map.read()), usize::from(map.add(1).read()), map.add(2).cast::<u16>().read_unaligned()) };
+    let mut ranges = Vec::with_capacity(physicals);
     // SAFETY: the map's chunks.
     let field = |i: usize, f: usize| unsafe { chunk(map, i).add(f).read_unaligned() };
     let mut g = state();
@@ -1314,7 +1334,7 @@ pub unsafe fn free_map(map: *mut u8) {
         let (at, size) = (field(i, 1) as usize, field(i, 2));
         let gpu = i >= first_physical;
         if size < BIG {
-            freed_slots.merge(st.unslot(&t, at, slots_for(size), "a map's small chunk"));
+            freed_slots.merge(st.unslot(&t, at, slots_for(size), "a map's small chunk", Some(&mut ranges)));
             add(if gpu { FREED_SLOTS_GPU } else { FREED_SLOTS_CPU }, 1);
             continue;
         }
@@ -1326,11 +1346,16 @@ pub unsafe fn free_map(map: *mut u8) {
         add(if gpu { FREED_GPU } else { FREED_CPU }, 1);
         if gpu {
             crate::texevents::unmapped(at, bytes as usize);
+            ranges.push((at as u64, bytes));
         }
     }
+    // Both guards still exclude reuse of the memory. Detach all GPU ranges
+    // under one table lock, then tell and retire after dropping both.
+    placed.take_batch(&ranges);
     let freed_budget = t.used() < used_before;
     drop(g);
     drop(t);
+    drop(placed);
     notify_freed(freed_budget, freed_slots);
 }
 
@@ -1363,7 +1388,7 @@ fn trim(st: &mut State, t: &Locked, at: usize, size: u64, kept: u16) -> FreedSlo
             return FreedSlots::default();
         }
         if kept & 0xF != 0 {
-            return st.unslot(t, at + (usize::from(kept) << 12), 16 - u32::from(kept & 0xF), "a trim");
+            return st.unslot(t, at + (usize::from(kept) << 12), 16 - u32::from(kept & 0xF), "a trim", None);
         }
         return FreedSlots::default();
     }
@@ -1379,7 +1404,7 @@ fn trim(st: &mut State, t: &Locked, at: usize, size: u64, kept: u16) -> FreedSlo
     }
     let n = slots_for(size);
     if u32::from(kept) < n {
-        return st.unslot(t, at + (usize::from(kept) << 12), n - u32::from(kept), "a trim of a small chunk");
+        return st.unslot(t, at + (usize::from(kept) << 12), n - u32::from(kept), "a trim of a small chunk", None);
     }
     FreedSlots::default()
 }
@@ -2087,6 +2112,78 @@ mod tests {
 
     fn map_dest(map: &[u8; 40]) -> usize {
         u64::from_le_bytes(map[24..32].try_into().expect("destination slice is 8 bytes")) as usize
+    }
+
+    fn placed_rollback() -> bool {
+        std::env::var("LARP_PLACED_UNMAP_EVICT").is_ok_and(|s| s.trim() == "0" || s.trim().eq_ignore_ascii_case("off"))
+    }
+
+    #[test]
+    fn unmap_detaches_gpu_blocks_and_only_the_returned_small_slots() {
+        use crate::resource::{placed_unmap_tests::*, texture_at};
+        let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _arena = TestArena::open(4, 4 * PAGE as u64);
+        let mut block = single_physical_map(PAGE as u64);
+        let mut first = single_physical_map(SLOT as u64);
+        let mut second = single_physical_map(SLOT as u64);
+        for map in [&mut block, &mut first, &mut second] {
+            assert!(unsafe { alloc_map(map.as_mut_ptr()) });
+        }
+        let a = map_dest(&block) as u64;
+        let b = map_dest(&first) as u64;
+        let c = map_dest(&second) as u64;
+        assert_eq!(b / PAGE as u64, c / PAGE as u64);
+        let keep = [a, b, c].map(|address| texture_at(address, &DESC).unwrap());
+        let rollback = placed_rollback();
+        unsafe { free_map(first.as_mut_ptr()) };
+        assert_eq!(present(b), rollback);
+        assert!(present(a) && present(c));
+        unsafe { free_map(block.as_mut_ptr()) };
+        assert_eq!(present(a), rollback);
+        assert!(present(c));
+        unsafe { free_map(second.as_mut_ptr()) };
+        assert_eq!(present(c), rollback);
+        assert!(STATE.try_lock().is_ok());
+        assert!(!TEST_TITLE_LOCK.load(Ordering::Acquire));
+        if rollback {
+            assert_eq!(texture_at(c, &DESC), Some(keep[2]));
+        }
+        for address in [a, b, c] {
+            cleanup(address);
+        }
+    }
+
+    #[test]
+    fn unmap_batches_physical_chunks_and_skips_virtual_slots() {
+        use crate::descriptor::stage;
+        use crate::resource::{placed_unmap_tests::*, texture_at};
+        let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _arena = TestArena::open(4, 4 * PAGE as u64);
+        let mut map = resource_map(1, &[SLOT as u64, SLOT as u64, PAGE as u64]);
+        assert!(unsafe { alloc_map(map.as_mut_ptr().cast()) });
+        let [cpu, small, block] = [map[3], map[6], map[9]];
+        // A sentinel on the virtual page detects accidental CPU eviction.
+        for address in [cpu, small, block] {
+            texture_at(address, &DESC).unwrap();
+        }
+        let before = stage::seq();
+        unsafe { free_map(map.as_mut_ptr().cast()) };
+        let after = stage::seq();
+        let kept = [cpu, small, block].map(present);
+        for address in [cpu, small, block] {
+            cleanup(address);
+        }
+        let rollback = placed_rollback();
+        assert_eq!(kept, [true, rollback, rollback]);
+        if !rollback {
+            // One count for the whole batch (other tests may tell changes
+            // of their own meanwhile).
+            assert!(after > before);
+            if let Some(told) = stage::changes_in(before, after) {
+                assert!(told.contains(&(block, block + 1)) && told.contains(&(small, small + 1)));
+                assert!(!told.contains(&(cpu, cpu + 1)));
+            }
+        }
     }
 
     #[test]
