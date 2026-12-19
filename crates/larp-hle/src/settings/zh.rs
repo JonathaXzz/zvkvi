@@ -101,11 +101,11 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
         ),
         "frame_generation" => (
             "帧生成",
-            "在游戏帧之间生成插帧 (2x 至 4x；FSR 为 2x；XeSS 在 N/A 卡为 2x)。需开启 DLSS/FSR/XeSS 超分。",
+            "在游戏帧之间生成插帧 (2x 至 4x；FSR 为 2x；XeSS 为 2x 至 4x，N/A 卡需 XeSS SDK 3.0.2 的 libxess_fg.dll 1.3.1.78；XeSS 运行时可即时切换)。需开启 DLSS/FSR/XeSS 超分。",
         ),
         "frame_generator" => (
             "帧生成器",
-            "插帧后端：NVIDIA DLSS (RTX 40/50 或解锁器)、AMD FSR (任意显卡 2x) 或 Intel XeSS (重启生效)。",
+            "插帧后端：NVIDIA DLSS (RTX 40/50 或解锁器)、AMD FSR (任意显卡 2x) 或 Intel XeSS (2x 至 4x，重启生效)。",
         ),
         "reflex" => (
             "NVIDIA Reflex",
