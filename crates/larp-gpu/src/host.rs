@@ -15243,6 +15243,8 @@ impl Host {
         let shot = crate::capture::take_shot();
         let read_now = shot.is_some() || crate::capture::wanted(frame) || crate::capture::listed(frame);
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
+        // Sharpening turned off: its idle scratch texture goes (#3741).
+        crate::sharpen::trim_disabled();
         let xefg = crate::xefg::presents();
         let dlssfg_t0 = std::time::Instant::now();
         let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now, p.flip_queue.as_ref());
