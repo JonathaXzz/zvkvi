@@ -2882,7 +2882,7 @@ fn record_twin_copy(
     // plane since shaders last wrote the twin. In the title
     // nothing writes that plane but the twin's pass (its 192 draws against
     // it only test), so the twin lacks nothing. Counted.
-    if colour && twin.plane.is_some() {
+    if colour && twin.has_plane() {
         crate::resource::PLANES[1].fetch_add(1, Ordering::Relaxed);
     }
     let subresource = |texture: &ID3D12Resource, index: u32| D3D12_TEXTURE_COPY_LOCATION {
@@ -12528,7 +12528,7 @@ impl HostList {
             twin.colour.texture.as_raw() as usize,
             sub,
             depth.shape(),
-            twin.plane.is_some(),
+            twin.has_plane(),
         );
         if let Some(sync) = sync
             && self.gpu_work.load(Ordering::Relaxed) == GPU_TWIN_SYNCED
@@ -12596,7 +12596,7 @@ impl HostList {
         }
         #[cfg(feature = "diagnostics")]
         crate::barriers::stats::add(crate::barriers::stats::TWINS_OUT, 1);
-        let Some(plane) = &twin.plane else { return };
+        let Some(plane) = twin.plane_if_made() else { return };
         crate::query::outside(self, || {
             let [write, back] = crate::barriers::depth_written(depth);
             crate::barriers::record_textures(&self.list, &[write]);
@@ -15442,6 +15442,8 @@ impl Host {
         let shot = crate::capture::take_shot();
         let read_now = shot.is_some() || crate::capture::wanted(frame) || crate::capture::listed(frame);
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
+        // Sharpening turned off: its idle scratch texture goes (#3741).
+        crate::sharpen::trim_disabled();
         let xefg = crate::xefg::presents();
         let dlssfg_t0 = std::time::Instant::now();
         let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now, p.flip_queue.as_ref());
@@ -15549,14 +15551,14 @@ impl Host {
                     }
                 })
                 .flatten();
-            // The layer's panel over the frame, if one shows (expects and leaves `back` in COPY_DEST).
-            // When the overlay is hidden, skip the redundant `state -> COPY_DEST` barrier and
-            // transition directly `state -> PRESENT` below.
+            // The layer's panels blended over the frame, if one shows
+            // (`back` a render target). This presenter always submits the
+            // list below before another present can use the panel.
             let overlay = if crate::overlay::shown() {
-                if state != D3D12_RESOURCE_STATE_COPY_DEST {
-                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                if state != D3D12_RESOURCE_STATE_RENDER_TARGET {
+                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 }
-                crate::overlay::record(self, list, &back, format, width, height)
+                crate::overlay::record(self, list, &back, format, width, height).map(|batch| batch.submitted())
             } else {
                 None
             };
@@ -15961,46 +15963,6 @@ mod title_window_tests {
 
 /// The window the swap chain shows the picture in; 0 before there is one.
 static SHOWN_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// The DPI of the monitor the picture's window is on, and the height of the
-/// window's client area in that monitor's pixels: for the size of what the
-/// layer draws over the picture (`crate::overlay`). Asked as a thread that
-/// knows each monitor's DPI, whatever the process declared of itself (one
-/// that declared nothing is told 96 and a client area scaled to match).
-pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
-    use windows::Win32::Foundation::RECT;
-    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
-    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn SetThreadDpiAwarenessContext(context: isize) -> isize;
-    }
-    #[link(name = "shcore")]
-    unsafe extern "system" {
-        fn GetDpiForMonitor(monitor: *mut std::ffi::c_void, kind: u32, x: *mut u32, y: *mut u32) -> i32;
-    }
-    /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
-    const PER_MONITOR: isize = -4;
-    /// `MDT_EFFECTIVE_DPI`.
-    const EFFECTIVE: u32 = 0;
-    let hwnd = HWND(SHOWN_IN.load(Ordering::Acquire) as *mut _);
-    if hwnd.0.is_null() {
-        return None;
-    }
-    // SAFETY: plain queries of a window of this process; the thread's
-    // context is put back as it was.
-    unsafe {
-        let was = SetThreadDpiAwarenessContext(PER_MONITOR);
-        let (mut x, mut y) = (0u32, 0u32);
-        let asked = GetDpiForMonitor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0, EFFECTIVE, &mut x, &mut y);
-        let mut client = RECT::default();
-        let sized = GetClientRect(hwnd, &mut client);
-        if was != 0 {
-            SetThreadDpiAwarenessContext(was);
-        }
-        (asked >= 0 && y > 0 && sized.is_ok() && client.bottom > client.top).then(|| (y, (client.bottom - client.top) as u32))
-    }
-}
 
 /// The result of a swap chain's Present: one other than plain success is
 /// said once for each result, since a swap chain that shows nothing says

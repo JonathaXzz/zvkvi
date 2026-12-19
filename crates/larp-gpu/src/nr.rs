@@ -27,7 +27,7 @@ use crate::object::This;
 /// The library's file name.
 const LIBRARY: &str = "vodka_nr.dll";
 /// `VNR_ABI` (`native/nr/vodka_nr.h`).
-const ABI: u32 = 2;
+const ABI: u32 = 3;
 
 /// `VnrFrame`.
 #[repr(C)]
@@ -50,6 +50,12 @@ struct Frame {
     pre_exposure: f32,
     reuse_frames: u32,
     scale: f32,
+    style: u32,
+    intensity: f32,
+    local_structure: f32,
+    local_tone: f32,
+    skin_structure: f32,
+    automatic_mask: u32,
     reserved: u32,
 }
 
@@ -98,6 +104,13 @@ static API: OnceLock<Api> = OnceLock::new();
 static ASKED: AtomicBool = AtomicBool::new(false);
 static REUSE: AtomicU32 = AtomicU32::new(0);
 static SCALE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+/// The look ([`Look`]), each frame's: no restart.
+static STYLE: AtomicU32 = AtomicU32::new(0);
+static INTENSITY: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+static LOCAL_STRUCTURE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+static LOCAL_TONE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+static SKIN_STRUCTURE: AtomicU32 = AtomicU32::new((-1.0f32).to_bits());
+static AUTOMATIC_MASK: AtomicBool = AtomicBool::new(false);
 /// Turned on, or another choice made: what the library holds goes, with any
 /// refusal it or [`STOPPED`] holds on to, before the next frame.
 static RESTART: AtomicBool = AtomicBool::new(false);
@@ -136,6 +149,48 @@ pub fn ask_reuse(frames: u32) {
 /// The network's size as a part of the output's, 0.5 to 1.
 pub fn ask_scale(scale: f64) {
     choose(&SCALE, scale_in_range(scale).to_bits(), &RESTART);
+}
+
+/// One of the network's look controls (DLSSNR-AMD's, as its own menu names them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// 0 Standard, 1 Natural, 2 Cinematic.
+    Style,
+    /// The enhancement's strength, 0 to 2 (1 the network's own).
+    Intensity,
+    /// 0 to 2 (1).
+    LocalStructure,
+    /// 0 to 2 (1).
+    LocalTone,
+    /// -1 to 1 (-1: skin as the rest); only with the automatic mask.
+    SkinStructure,
+    /// 0 or 1: skin found and treated on its own (the character mask).
+    AutomaticMask,
+}
+
+/// Sets one of the look controls; `None` is its default. The next frame
+/// takes it, with nothing made again.
+pub fn ask_look(look: Look, value: Option<f64>) {
+    let (cell, lo, hi, default) = match look {
+        Look::Style => {
+            STYLE.store(value.map_or(0, |v| v.round().clamp(0.0, 2.0) as u32), Relaxed);
+            return;
+        }
+        Look::AutomaticMask => {
+            AUTOMATIC_MASK.store(value.is_some_and(|v| v >= 0.5), Relaxed);
+            return;
+        }
+        Look::Intensity => (&INTENSITY, 0.0, 2.0, 1.0),
+        Look::LocalStructure => (&LOCAL_STRUCTURE, 0.0, 2.0, 1.0),
+        Look::LocalTone => (&LOCAL_TONE, 0.0, 2.0, 1.0),
+        Look::SkinStructure => (&SKIN_STRUCTURE, -1.0, 1.0, -1.0),
+    };
+    let v = value.filter(|v| v.is_finite()).map_or(default, |v| v.clamp(lo, hi) as f32);
+    cell.store(v.to_bits(), Relaxed);
+}
+
+fn look_f32(cell: &AtomicU32) -> f32 {
+    f32::from_bits(cell.load(Relaxed))
 }
 
 fn reuse_in_range(frames: u32) -> u32 {
@@ -493,6 +548,12 @@ fn frame_of(list: *mut c_void, i: &Inputs, stale: bool, reuse: u32, scale: f32) 
         pre_exposure: if i.pre_exposure.is_finite() && i.pre_exposure > 0.0 { i.pre_exposure } else { 1.0 },
         reuse_frames: reuse,
         scale,
+        style: STYLE.load(Relaxed),
+        intensity: look_f32(&INTENSITY),
+        local_structure: look_f32(&LOCAL_STRUCTURE),
+        local_tone: look_f32(&LOCAL_TONE),
+        skin_structure: look_f32(&SKIN_STRUCTURE),
+        automatic_mask: u32::from(AUTOMATIC_MASK.load(Relaxed)),
         reserved: 0,
     }
 }
@@ -593,8 +654,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn look_controls_stay_in_their_ranges_and_default_to_the_networks_own() {
+        ask_look(Look::Style, Some(7.0));
+        assert_eq!(STYLE.load(Relaxed), 2);
+        ask_look(Look::Intensity, Some(5.0));
+        assert_eq!(look_f32(&INTENSITY), 2.0);
+        ask_look(Look::SkinStructure, Some(f64::NAN));
+        assert_eq!(look_f32(&SKIN_STRUCTURE), -1.0);
+        ask_look(Look::AutomaticMask, Some(1.0));
+        assert!(AUTOMATIC_MASK.load(Relaxed));
+        for look in [Look::Style, Look::Intensity, Look::SkinStructure, Look::AutomaticMask] {
+            ask_look(look, None);
+        }
+        assert_eq!((STYLE.load(Relaxed), look_f32(&INTENSITY)), (0, 1.0));
+        assert!(!AUTOMATIC_MASK.load(Relaxed));
+    }
+
+    #[test]
     fn the_frame_matches_the_c_layout() {
-        assert_eq!(size_of::<Frame>(), 96);
+        assert_eq!(size_of::<Frame>(), 120);
+        assert_eq!(std::mem::offset_of!(Frame, style), 92);
+        assert_eq!(std::mem::offset_of!(Frame, automatic_mask), 112);
         assert_eq!(std::mem::offset_of!(Frame, list), 8);
         assert_eq!(std::mem::offset_of!(Frame, width), 48);
         assert_eq!(std::mem::offset_of!(Frame, reuse_frames), 84);

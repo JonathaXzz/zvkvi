@@ -29,6 +29,7 @@
 mod file;
 mod held;
 mod menu;
+mod panels;
 mod zh;
 
 use std::path::{Path, PathBuf};
@@ -39,13 +40,46 @@ use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
 
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, input,
+    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RIGHT, TOGGLE, UP, input,
     input_with_keys,
 };
+pub(crate) use menu::pointer;
 
 /// An option's value: one of its choices, or `None`, the title's own (the
 /// layer's, for one of the layer's options).
 type Pick = Option<usize>;
+
+/// The title's options and the layer's, then the overlays' own looks that
+/// only the layer has ([`panels::EXTRA`]).
+fn definitions() -> impl Iterator<Item = &'static Setting> {
+    SETTINGS.iter().chain(panels::EXTRA)
+}
+
+/// The text of what the layer does with one of its own options left at
+/// default ([`Target::layer_default`]), by key for the overlays' looks.
+fn layer_default(def: &Setting) -> Option<&'static str> {
+    match def.key {
+        "panel_position" => Some("top-left"),
+        "overlay_opacity" => Some("80%"),
+        _ => def.target.layer_default(),
+    }
+}
+
+/// Gives the layer the value of one of its options: the overlays' looks by
+/// key ([`panels::apply`]), the rest by target ([`ours`]).
+fn apply_ours(def: &Setting, value: Option<f64>) {
+    if def.target == Target::PanelScale {
+        panels::apply(def, value);
+    } else {
+        ours(def.target, value);
+    }
+}
+
+/// The frame cap the title runs at, for the performance advisor's
+/// `FPS cap` limiter (`frame_rate`: ours, else the title's own; 0 none).
+fn note_frame_cap(fps: Option<f64>) {
+    larp_gpu::overlay::advisor::note_frame_cap(fps.map(|v| v.round() as u32));
+}
 
 struct Opt {
     def: &'static Setting,
@@ -72,6 +106,7 @@ impl Opt {
     fn sync_fps_cap(&self) {
         if self.def.key == "frame_rate" {
             larp_gpu::frame::set_fps_cap(self.written().map(|v| v.round() as u32));
+            note_frame_cap(self.written().or(self.title));
         }
     }
 
@@ -104,7 +139,7 @@ impl Opt {
             None if self.def.target == Target::FirstPersonFov => "Game default".to_owned(),
             Some(i) if self.def.target == Target::FirstPersonFov => format!("{} deg", self.def.choices[i].text),
             Some(i) => self.def.choices[i].text.to_owned(),
-            None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
+            None if let Some(ours) = layer_default(self.def) => format!("default ({ours})"),
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),
                 None => "title".to_owned(),
@@ -345,10 +380,11 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (0.0..=1.0).contains(v)),
         },
-        // DLSS sharpening filter: rcas (0) or cas (1).
+        // Upscaler sharpening filter: rcas (0), cas (1) or nis (2).
         Target::Sharpener => match text.trim().to_ascii_lowercase().as_str() {
             "0" | "rcas" => Some(0.0),
             "1" | "cas" => Some(1.0),
+            "2" | "nis" => Some(2.0),
             _ => None,
         },
         // FSR 4 or FSR 3.1, by the version's number (`4`, `4.0`, `3.1`,
@@ -365,7 +401,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             }
         }
         // One of the option's own values, by its text.
-        Target::Reflex | Target::AntiLag | Target::NeuralRenderingScale | Target::NeuralReuse => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::Reflex | Target::AntiLag | Target::NeuralRenderingScale | Target::NeuralReuse | Target::NeuralLook(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         Target::FrameWarp => larp_gpu::framewarp::Mode::parse(&text).map(|m| f64::from(m as u8)),
         Target::FrameWarpReach => larp_gpu::framewarp::parse_reach_env(&text).map(f64::from),
         Target::HdrPaperWhite => larp_gpu::hdr::parse_paper_white(&text).map(f64::from),
@@ -406,6 +442,13 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         },
         Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
+        Target::PanelScale => match s.key {
+            "panel_position" => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+            "menu_scale" => panels::parse_percent_env(&text, 75, 115),
+            "overlay_opacity" => panels::parse_percent_env(&text, 40, 100),
+            _ => panels::parse_percent_env(&text, 75, 200),
+        },
+        Target::PerfAlerts => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
@@ -444,6 +487,19 @@ fn ours(target: Target, value: Option<f64>) {
         Target::NeuralRendering => larp_gpu::nr::ask(value.is_some_and(|v| v != 0.0)),
         Target::NeuralRenderingScale => larp_gpu::nr::ask_scale(value.unwrap_or(1.0)),
         Target::NeuralReuse => larp_gpu::nr::ask_reuse(value.unwrap_or(0.0) as u32),
+        Target::NeuralLook(look) => {
+            use larp_game::settings::NeuralLook as N;
+            use larp_gpu::nr::Look;
+            let look = match look {
+                N::Style => Look::Style,
+                N::Intensity => Look::Intensity,
+                N::LocalStructure => Look::LocalStructure,
+                N::LocalTone => Look::LocalTone,
+                N::SkinStructure => Look::SkinStructure,
+                N::AutomaticMask => Look::AutomaticMask,
+            };
+            larp_gpu::nr::ask_look(look, value);
+        }
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::SwapFaceButtons => SWAP_FACE_BUTTONS.store(value == Some(1.0), Ordering::Relaxed),
@@ -470,6 +526,12 @@ fn ours(target: Target, value: Option<f64>) {
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::StickSensitivity(stick) => sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
         Target::StickCurve(stick) => sticks::set_quadratic(stick, value == Some(1.0)),
+        Target::PerfAlerts => {
+            use larp_gpu::overlay::advisor;
+            advisor::set_mode(advisor::Mode::from_setting(value));
+        }
+        // By key, through [`apply_ours`].
+        Target::PanelScale => {}
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
 }
@@ -496,7 +558,9 @@ fn ours_status(def: &Setting) -> String {
         Target::Sharpening | Target::Sharpener => larp_gpu::sharpen::status(),
         Target::FsrVersion => larp_gpu::fsr::version_status(),
         Target::RayReconstruction => larp_gpu::rr::status(),
-        Target::NeuralRendering | Target::NeuralRenderingScale | Target::NeuralReuse => larp_gpu::nr::status(),
+        Target::NeuralRendering | Target::NeuralRenderingScale | Target::NeuralReuse | Target::NeuralLook(_) => {
+            larp_gpu::nr::status()
+        }
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::DisplayMode => larp_gpu::display_mode_status(),
@@ -513,7 +577,9 @@ fn ours_status(def: &Setting) -> String {
                 "Stick response inactive on this build. Your choices are saved.".into()
             }
         }
-        Target::SwapFaceButtons
+        Target::PerfAlerts => larp_gpu::overlay::advisor::status(),
+        Target::PanelScale
+        | Target::SwapFaceButtons
         | Target::RainFix
         | Target::FirstPerson
         | Target::FirstPersonFov
@@ -561,7 +627,7 @@ fn read_options(
     strict: bool,
     environment: impl Fn(&Setting) -> Option<(String, f64)>,
 ) -> Result<Vec<Opt>, String> {
-    let mut opts: Vec<Opt> = SETTINGS.iter().map(|def| Opt {
+    let mut opts: Vec<Opt> = definitions().map(|def| Opt {
         def, wanted: None, running: None, queued: None, title: None, env: environment(def),
     }).collect();
     for line in file.strays() {
@@ -599,6 +665,8 @@ fn read_options(
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
 pub fn load(path: PathBuf) {
+    // F9, the notices and F10 speak the same language ([`zh::enabled`]).
+    larp_overlay::lang::set_chinese(zh::enabled());
     let mut writable = true;
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -629,7 +697,7 @@ pub fn load(path: PathBuf) {
     let mut opts = read_options(&file, false, env).expect("non-strict settings parsing");
     for o in &mut opts {
         o.sync_fps_cap();
-        ours(o.def.target, o.written());
+        apply_ours(o.def, o.written());
     }
     let set: Vec<String> = opts
         .iter()
@@ -876,12 +944,15 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
             | Target::NeuralReuse
+            | Target::NeuralLook(_)
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::SwapFaceButtons
             | Target::FirstPerson
             | Target::ScreenEffect(_)
+            | Target::PanelScale
+            | Target::PerfAlerts
             | Target::DisplayMode
             | Target::Hdr
             | Target::DrawScale
@@ -924,12 +995,15 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
             | Target::NeuralReuse
+            | Target::NeuralLook(_)
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::SwapFaceButtons
             | Target::FirstPerson
             | Target::ScreenEffect(_)
+            | Target::PanelScale
+            | Target::PerfAlerts
             | Target::DisplayMode
             | Target::Hdr
             | Target::DrawScale
@@ -1079,6 +1153,9 @@ pub unsafe fn applying(block: *mut u8) {
                 }
             }
         }
+    }
+    if let Some(o) = s.opts.iter().find(|o| o.def.key == "frame_rate") {
+        note_frame_cap(o.written().or(o.title));
     }
     if let Some(scale) = draw_scale {
         // SAFETY: `block` is writable (`BLOCK_SIZE` bytes) per caller contract.
@@ -1699,11 +1776,23 @@ mod tests {
     }
 
     #[test]
+    fn sharpener_accepts_nis_and_keeps_rcas_default() {
+        let def = SETTINGS.iter().find(|d| d.target == Target::Sharpener).unwrap();
+        assert_eq!(parse(def, "default"), Some(None));
+        assert_eq!(def.target.layer_default(), Some("rcas"));
+        assert_eq!(parse(def, "rcas"), Some(Some(0)));
+        assert_eq!(parse(def, "cas"), Some(Some(1)));
+        assert_eq!(parse(def, "NIS"), Some(Some(2)));
+        assert_eq!(parse(def, "2"), Some(Some(2)));
+        assert_eq!(parse(def, "3"), None);
+    }
+
+    #[test]
     fn saved_fps_choices_and_environment_use_the_same_rate() {
         let def = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
         let mut opt = Opt { def, wanted: None, running: None, queued: None, title: Some(30.0), env: None };
-        assert_eq!(def.choices.len(), 9);
-        for fps in (20..=60).step_by(5) {
+        assert_eq!(def.choices.len(), 10);
+        for fps in (20..=60).step_by(5).chain([120]) {
             opt.running = parse(def, &fps.to_string()).unwrap();
             assert_eq!(opt.written(), Some(f64::from(fps)));
         }
@@ -1966,17 +2055,18 @@ mod tests {
             assert!(input(action, true));
             input(0, false);
         };
+        // The redesigned F10 steps the row with confirm and commits the pending step
+        // when the tab is left (as upstream vodka's menu).
         press(TOGGLE);
         press(CONFIRM);
-        press(RIGHT);
-        press(CONFIRM);
+        press(NEXT_PAGE);
         assert!(larp_gpu::rr::asked());
         assert_eq!(state().as_ref().unwrap().opts[0].running, on);
         assert!(std::fs::read_to_string(&path).unwrap().contains("ray_reconstruction = on"));
 
+        press(PREV_PAGE);
         press(CONFIRM);
-        press(LEFT);
-        press(CONFIRM);
+        press(NEXT_PAGE);
         assert!(!larp_gpu::rr::asked());
         assert_eq!(state().as_ref().unwrap().opts[0].running, off);
         assert!(std::fs::read_to_string(&path).unwrap().contains("ray_reconstruction = off"));

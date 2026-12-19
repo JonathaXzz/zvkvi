@@ -290,6 +290,13 @@ pub(crate) fn render_ratio() -> Option<f32> {
     (ratio.is_finite() && ratio > 0.0).then_some(ratio)
 }
 
+/// The last dispatch's render width and height and its output's, while
+/// DLSS or FSR answers the title's upscaler (the performance panel).
+pub(crate) fn dispatch_sizes() -> Option<[u32; 4]> {
+    let sizes = SIZES.each_ref().map(|v| v.load(Relaxed));
+    (on() && sizes.iter().all(|&v| v != 0)).then_some(sizes)
+}
+
 /// The title's frame reset is about to set its output and render size, the
 /// first thing it makes again: what is asked is taken from here on.
 pub fn resetting() {

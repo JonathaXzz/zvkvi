@@ -331,14 +331,14 @@ pub(crate) fn asked_xess_multiplier() -> u32 {
 pub fn status() -> String {
     if crate::xefg::presents() {
         let cap_note = match crate::xefg::capped() {
-            Some((req, cap)) => format!(" ({req}x requested; Intel caps XeSS FG at {cap}x on non-Intel GPUs — 3x/4x require Intel Arc)"),
+            Some((req, cap)) => format!(" ({req}x requested; this libxess_fg caps it at {cap}x: 3x/4x off Intel Arc need libxess_fg.dll 1.3.1.78, XeSS SDK 3.0.2)"),
             None => String::new(),
         };
         return match crate::xefg::status() {
             Some((version, shown)) => {
-                format!("Intel XeSS {version} {shown}x generates (chosen at startup){cap_note}; these entries count in a run without it.")
+                format!("Intel XeSS {version} {shown}x generates (2x, 3x, 4x or Off here, at once){cap_note}; these entries count in a run without it.")
             }
-            None => format!("Intel XeSS frame generation is on (chosen at startup){cap_note}, waiting for the upscaler's frames; these entries count in a run without it."),
+            None => format!("Intel XeSS frame generation is on (2x, 3x, 4x or Off here, at once){cap_note}, waiting for the upscaler's frames; these entries count in a run without it."),
         };
     }
     let asked = asked();
@@ -1446,15 +1446,16 @@ impl Presenting {
                     }
                 }
                 if !amd_ui && crate::overlay::shown() {
-                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                     panel = crate::overlay::record(host, list, &back, format, size[0], size[1]);
                 }
                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
             }
         });
-        if let Some(panel) = panel {
-            // Until that list has run (or at once, if it did not).
-            self.retire(Box::new(panel));
+        // Until that list has run. A list that did not run drops the
+        // batch, so a first upload in it is recorded again.
+        if ran && let Some(panel) = panel {
+            self.retire(Box::new(panel.submitted()));
         }
         ran
     }
@@ -2897,6 +2898,7 @@ mod pace_tests {
     #[test]
     fn clamp_step_bounds_low_fps_and_spikes() {
         assert_eq!(clamp_step(Duration::from_millis(1)), Duration::from_millis(4));
+        assert_eq!(clamp_step(Duration::from_micros(8_333)), Duration::from_micros(8_333));
         assert_eq!(clamp_step(Duration::from_micros(33_333)), Duration::from_micros(33_333));
         assert_eq!(clamp_step(Duration::from_micros(66_667)), Duration::from_micros(66_667));
         assert_eq!(clamp_step(Duration::from_millis(120)), Duration::from_millis(120));
@@ -2905,8 +2907,10 @@ mod pace_tests {
 
     #[test]
     fn anchor_wait_cap_keeps_kept_before_next_present() {
-        // 15 FPS (~66.7 ms), 30 FPS (~33.3 ms), 60 FPS (~16.7 ms), and clamped 160 ms.
+        // 15 FPS (~66.7 ms), 30 FPS (~33.3 ms), 60 FPS (~16.7 ms), the 120 FPS
+        // cap (~8.3 ms), and clamped 160 ms.
         for interval in [
+            Duration::from_micros(8_333),
             Duration::from_micros(16_667),
             Duration::from_micros(33_333),
             Duration::from_micros(66_667),

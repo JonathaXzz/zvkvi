@@ -1596,7 +1596,7 @@ fn progress() {
             let visible = !hide_banner && (hold || (!startup_only && of >= SHOWN_FROM));
             if visible && shown != Some((made, of)) {
                 shown = Some((made, of));
-                crate::overlay::show_at_top(progress_panel(made, of));
+                crate::overlay::show_progress(progress_panel(made, of));
             } else if !visible && shown.take().is_some() {
                 crate::overlay::hide_top();
             }
@@ -1609,27 +1609,13 @@ fn progress() {
     }
 }
 
-/// The progress panel: the count, and a bar under it.
-fn progress_panel(made: u64, of: u64) -> crate::overlay::Panel {
-    use crate::overlay::{Band, Panel, Row, Span, Tone};
-    const COLUMNS: u16 = 40;
-    let count = format!("{made} / {of}");
-    let filled = if of == 0 { u16::MAX } else { (made * u64::from(u16::MAX) / of) as u16 };
-    Panel {
-        columns: COLUMNS,
-        rows: vec![
-            Row {
-                band: Band::Plain,
-                spans: vec![
-                    Span { column: 0, text: "Compiling pipelines".into(), tone: Tone::Text },
-                    Span { column: COLUMNS - count.len() as u16, text: count, tone: Tone::Value },
-                ],
-            },
-            Row {
-                band: Band::Meter { parts: vec![(filled, crate::overlay::accent_rgb())], mark: None, thick: 4 },
-                spans: Vec::new(),
-            },
-        ],
+/// The progress card: what is being made, its count, and a bar under it.
+fn progress_panel(made: u64, of: u64) -> larp_overlay::Notice {
+    larp_overlay::Notice::Progress {
+        headline: larp_overlay::lang::tr("Preparing shaders").into(),
+        detail: Some(larp_overlay::lang::tr("Compiling pipelines").into()),
+        done: (of != 0).then_some((made, of)),
+        warning: None,
     }
 }
 

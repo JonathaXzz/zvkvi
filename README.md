@@ -99,6 +99,34 @@ For hangs inside indirect mesh draws (seen on RX 7900 XT), set `$env:LARP_GUARD_
 
 Indirect argument and count-buffer ranges are checked against their source buffers before host execution. To disable this check for compatibility, set `$env:LARP_REJECT_INDIRECT_RANGES = '0'` before launch; pointer arithmetic overflow is still rejected.
 
+## Repeatable test runs
+
+`test-route.ps1` (beside `play.ps1`) runs test scenes the same way every time, so two runs or two builds can be compared. A scene is a folder in a pack folder of your own: a frozen copy of your data folder saved at the start spot, and a route (an input script). Each run starts from a fresh copy of that save (autosaves never move the start), with no crowds or traffic, plays the route timed from the moment the world appears (not from the program's start, so compile and load time do not shift it), takes the route's screenshots and closes the game when the route is done.
+
+1. In the game, go to the start spot (for example a street at noon, a car beside you, a gun in hand), save, and quit. Then freeze it as a scene:
+
+   ```powershell
+   .\test-route.ps1 -Pack D:\vr-tests -Scene day-street -Freeze
+   ```
+
+2. Record the route once with a controller (keyboard and mouse are not recorded). The start screen is passed for you; walk, shoot, drive, then quit the game:
+
+   ```powershell
+   .\test-route.ps1 -Pack D:\vr-tests -Scene day-street -Record
+   ```
+
+   Then add `w<seconds> mark <label>` lines to `route.txt` to split the frame times into segments, and `w<seconds> shot <name>` lines for screenshots. `scripts\test-route-example.txt` shows every step.
+3. Make more scenes the same way: the same spot at night, in rain, at sunset for long shadows.
+4. Run them all (or `-Scene night-street`), as often as you like:
+
+   ```powershell
+   .\test-route.ps1 -Pack D:\vr-tests -Runs 3
+   ```
+
+Results go to `D:\vr-tests\results\<time>\`: per run the frame times, screenshots, log and `crashes.log` (if any), `summary.csv` with every segment's average fps, 1% and 0.1% lows and longest frame, and `compare.txt` with this batch beside the one before. A `scene.ini` in a scene's folder sets variables for that scene alone, one `NAME=value` a line (for example `LARP_TRAFFIC_DENSITY=1` when the route needs a parked car the save does not keep).
+
+The variables underneath: `LARP_INPUT_SCRIPT` (now with `w<seconds>` times, `until-world`, `shot`, `mark` and `done`), `LARP_INPUT_SCRIPT_OUT` (where shots and `done` go) and `LARP_INPUT_RECORD=<file>` (records the controller as a script).
+
 ## Requirements
 
 - **An AMD Radeon card** with Direct3D 12, Shader Model 6.6 and hardware ray tracing. Tested on an RX 7900 XTX only. On NVIDIA, use [VODKA](https://github.com/skuza-oss/vodka) itself.

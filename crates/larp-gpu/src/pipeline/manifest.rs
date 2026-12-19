@@ -144,6 +144,17 @@ const UPLOAD_RUNTIME_ONLY: &[&str] = &[
     "LARP_UPLOAD_EXACT_MAX",
     "LARP_UPLOAD_LARGE_RETAIN",
 ];
+/// Card memory policies (placed texture eviction, ray tracing and geometry
+/// slabs) never change shader input either.
+const VRAM_RUNTIME_ONLY: &[&str] = &[
+    "LARP_PLACED_UNMAP_EVICT",
+    "LARP_TEXTURE_AT_CACHE",
+    "LARP_LAZY_DEPTH_PLANES",
+    "LARP_RT_COMPACT_SEGREGATE",
+    "LARP_RT_SLAB_MB",
+    "LARP_GEOMETRY_CHUNK_MB",
+    "LARP_GEOMETRY_FULLEST_FIRST",
+];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["LARP_PRELOAD_", "LARP_LOG_", "LARP_FRAME_WARP"];
 
@@ -653,6 +664,7 @@ fn affects_blobs(key: &OsStr) -> bool {
     (key.starts_with("LARP_") || key.starts_with("VKD3D_"))
         && !RUNTIME_ONLY.contains(&key.as_str())
         && !UPLOAD_RUNTIME_ONLY.contains(&key.as_str())
+        && !VRAM_RUNTIME_ONLY.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
 
@@ -783,6 +795,10 @@ mod tests {
         }
         for knob in RUNTIME_ONLY {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
+        }
+        for knob in VRAM_RUNTIME_ONLY {
+            assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
+            assert!(!larp_shader::SWITCHES.contains(knob), "{knob} is a description input");
         }
     }
 

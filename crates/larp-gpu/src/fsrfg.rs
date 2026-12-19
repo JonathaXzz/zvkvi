@@ -628,7 +628,7 @@ unsafe extern "C" fn present_callback(params: *mut PresentParams, _context: *mut
     unsafe { list.CopyResource(output, current) };
     let mut last = D3D12_RESOURCE_STATE_COPY_DEST;
     if let Some(interface) = interface.as_deref()
-        && !interface.planes.is_empty()
+        && (!interface.planes.is_empty() || interface.panels.is_some())
         && let Some(views) = views(host)
     {
         to(output, last, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -641,11 +641,10 @@ unsafe extern "C" fn present_callback(params: *mut PresentParams, _context: *mut
         for (plane, viewed) in &interface.planes {
             crate::planes::record_to(host, list, target, interface.size, interface.format, plane, *viewed, true, interface.viewport);
         }
-    }
-    if let Some(panels) = interface.as_deref().and_then(|ui| ui.panels.as_ref()) {
-        to(output, last, D3D12_RESOURCE_STATE_COPY_DEST);
-        last = D3D12_RESOURCE_STATE_COPY_DEST;
-        panels.record(list, output);
+        // The layer's panels blend over the planes (`crate::overlay`).
+        if let Some(panels) = &interface.panels {
+            panels.record(host, list, target);
+        }
     }
     to(output, last, output_state);
     to(current, D3D12_RESOURCE_STATE_COPY_SOURCE, current_state);
