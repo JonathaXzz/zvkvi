@@ -6,6 +6,7 @@
 mod agility;
 mod census;
 mod copyback;
+mod guarded;
 mod hair;
 mod heap_events;
 mod hooks;
@@ -13,6 +14,7 @@ mod inspect;
 mod mips;
 mod mods;
 mod pieces;
+mod record_room;
 mod run;
 mod shader;
 mod subrender;

@@ -177,17 +177,22 @@ pub fn run(
 ) -> Result<()> {
     let paths = crate::default_paths(paths)?;
     // As the layer does, with our replacements (`shader_replace`).
-    shader_replace::open().map_err(anyhow::Error::msg)?;
+    crate::guarded::open()?;
     // `LARP_HOST_MAX_WAVE=32`: translate as for a host whose waves have
     // at most 32 lanes (as the runtime does on such a card).
     if let Some(n) = std::env::var("LARP_HOST_MAX_WAVE").ok().and_then(|v| v.parse().ok()) {
         larp_shader::emit::set_host_max_wave(n);
     }
-    let nvidia = std::env::var("LARP_HOST_NVIDIA").ok().is_some_and(|v| {
-        let s = v.trim();
-        s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
-    });
-    larp_shader::emit::set_host_nvidia(nvidia);
+    // `LARP_HOST_NVIDIA=1` / `LARP_HOST_AMD=1`: as for a card of that vendor, which this command
+    // does not ask the device for.
+    let vendor = |name: &str| {
+        std::env::var(name).ok().is_some_and(|v| {
+            let s = v.trim();
+            s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
+        })
+    };
+    larp_shader::emit::set_host_nvidia(vendor("LARP_HOST_NVIDIA"));
+    larp_shader::emit::set_host_amd(vendor("LARP_HOST_AMD"));
     let dll = validate.then(Validator::default_path).flatten();
     if validate {
         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;
@@ -1016,7 +1021,7 @@ pub fn prepare_shaders(
     }
     let cache_dir = cfg.cache_subdir("shaders")?;
     larp_hle::modules::d3d12x::use_shader_cache(cache_dir.clone());
-    shader_replace::open().map_err(anyhow::Error::msg)?;
+    crate::guarded::open()?;
     larp_hle::modules::d3d12x::prepare_host_for_cache();
     if replay_enabled { larp_gpu::pipeline::ensure_offline()?; }
 

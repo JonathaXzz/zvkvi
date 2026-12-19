@@ -254,7 +254,8 @@ foreach ($name in $gameExes.Keys) {
 }
 Assert-BuildId 'vodka-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
 
-# No replacement shaders in this repository or its release: the launcher and play.ps1 download
+# No replacement shader files in the release (twelve are built into the executables,
+# apps/larp/src/guarded.rs): the launcher and play.ps1 download
 # VODKA v0.6.1's own (scripts/shader-pack.sha256 lists them). Only that list is shipped.
 $shaderFiles = @()
 
