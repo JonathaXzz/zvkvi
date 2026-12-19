@@ -49,6 +49,12 @@ Upscaling, frame generation and the other settings are in the in-game **F10** me
 
 **If something goes wrong**, open an [issue](https://github.com/VGLALALA/vodka-rdna/issues) with your card, driver version and `crashes.log` from the title's folder in that `data` folder.
 
+**Or let your own AI work on it first.** The release's `vodka-rdna-fix` folder is a skill for an AI assistant: it collects the logs of each try, checks the usual causes, searches the game's ~400 `LARP_*` switches (most of them are in no menu) and tests them one at a time in the launcher. What it can't fix, it leaves as a ready-made issue and a zip of logs for us.
+
+- Claude Code, Codex and other agents that run commands: copy the folder to your skills folder (Claude Code: `%USERPROFILE%\.claude\skills\vodka-rdna-fix`), or tell the agent "read `<release folder>\vodka-rdna-fix\SKILL.md` and follow it", and describe the problem.
+- A chat app: upload `SKILL.md` and `switches.md`, describe the problem, and run the commands it gives you in PowerShell.
+- Step by step, and which logs to send without an AI: `vodka-rdna-fix\HOW-TO-USE.md`.
+
 ## Community
 
 - Discord: [discord.gg/UbvZsSkxz](https://discord.gg/UbvZsSkxz)
