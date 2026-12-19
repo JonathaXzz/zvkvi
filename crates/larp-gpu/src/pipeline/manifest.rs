@@ -148,6 +148,8 @@ const VRAM_RUNTIME_ONLY: &[&str] = &[
     "LARP_LAZY_DEPTH_PLANES",
     "LARP_RT_COMPACT_SEGREGATE",
     "LARP_RT_SLAB_MB",
+    "LARP_GEOMETRY_CHUNK_MB",
+    "LARP_GEOMETRY_FULLEST_FIRST",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["LARP_PRELOAD_", "LARP_LOG_", "LARP_FRAME_WARP"];
