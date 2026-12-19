@@ -2074,4 +2074,7 @@ export default {
   "Mods are off": "Моды выключены",
   "Add a mod": "Добавить мод",
   "Open mods folder": "Открыть папку модов",
+  "PC Setup": "Настройка ПК",
+  "VODKA-RDNA {0} is available": "Доступна версия VODKA-RDNA {0}",
+  "VODKA-RDNA version": "Версия VODKA-RDNA",
 } satisfies Record<string, string>

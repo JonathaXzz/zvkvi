@@ -1,6 +1,8 @@
 import { icons } from './controls'
 import { t } from './i18n'
 import { esc, renderSwitch } from './ui'
+import { renderModRemove, renderScriptHooks } from './rdna-mods'
+import type { ScriptHookEntry } from './types'
 
 type ModFile = { name: string; enabled: boolean; conflict: boolean }
 type NativeMod = ModFile & { path: string; folder: string; shadowed: boolean; viaViceHook: boolean }
@@ -14,6 +16,7 @@ export interface ModList {
   noMods: boolean
   warnings: string[]
   vise: Vise | null
+  scriptHooks?: ScriptHookEntry[]
 }
 
 // Each row is bound to the exact file shown. A rescan or reordering never
@@ -50,7 +53,7 @@ export function renderMods(list: ModList | undefined, extra: string, nativeOff: 
     // The side panel opens the default folder, so its files need no heading.
     return (dir.default ? '' : folder(kind, dir.path, title)) + files.map(file => {
       const note = file.conflict ? conflict : file.shadowed ? t('Duplicate name') : disabled ? paused : file.viaViceHook ? 'ViceHook' : ''
-      return row(file.name, { kind: 'file', path: file.path }, file.enabled, note, file.conflict)
+      return `<div class="mod-row-wrap">${row(file.name, { kind: 'file', path: file.path }, file.enabled, note, file.conflict)}${renderModRemove(file.path, file.name, busy)}</div>`
     }).join('')
   }).join('')
   const vise = list.vise
@@ -83,6 +86,7 @@ export function renderMods(list: ModList | undefined, extra: string, nativeOff: 
     <section class="mod-group${disabled ? ' is-off' : ''}">
       ${list.folders.length ? native : `<p class="mod-note">${esc(t('Check the game folder and VODKA core in Settings → Launcher → Folders.'))}</p>`}
     </section>
+    ${renderScriptHooks(list.scriptHooks, busy)}
     ${visePanel}
     <div class="mod-folder extra-folder">
       <div><strong>${esc(t('Extra mods folder'))}</strong>
@@ -100,6 +104,7 @@ export function renderMods(list: ModList | undefined, extra: string, nativeOff: 
     <aside class="side-card">
       <h2>${esc(t('Add a mod'))}</h2>
       <p>${esc(t('Only add mods you trust. Copy .dll or .asi files directly into the mods folder.'))}</p>
+      ${list.folders.some(dir => dir.default) ? `<button type="button" class="btn primary" data-action="mods-add" id="mods-add"${busy ? ' disabled' : ''}>${icons.upload}${esc(t('Add mods'))}</button>` : ''}
       ${list.folders.some(dir => dir.default) ? openButton('default', t('Open mods folder')) : ''}
       ${refresh}
     </aside></div>

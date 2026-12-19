@@ -9,6 +9,8 @@ export class ShaderStats {
   skipped: number | null = null
   compatibility = false
   compileLimit: { reason: 'commit' | 'ram', workers: number } | null = null
+  /** This core's replay of the recorded pipelines (`PIPELINE_PROGRESS done/total`). */
+  pipelineProgress: { done: number, total: number } | null = null
 
   ingest(text: string): boolean {
     // This is the cap for new work, independent of progress and the size of the worker pool.
@@ -22,16 +24,24 @@ export class ShaderStats {
       return true
     }
 
-    const prepared = text.match(/^\s*prepared\s+(\d+)\/(\d+) shaders \((\d+) cached, (\d+) newly translated, (\d+) pipelines, (\d+) skipped\)/i)
+    const pipeline = text.match(/^\s*PIPELINE_PROGRESS\s+(\d+)\/(\d+)/i)
+    if (pipeline) {
+      this.pipelineProgress = { done: Number(pipeline[1]), total: Number(pipeline[2]) }
+      this.pipelines = this.pipelineProgress.done
+      return true
+    }
+
+    // This core's summary has no pipeline count: the replay above gives it.
+    const prepared = text.match(/^\s*prepared\s+(\d+)\/(\d+) shaders \((\d+) cached, (\d+) newly translated, (?:(\d+) pipelines, )?(\d+) skipped\)/i)
     if (prepared) {
-      const [ok, total, cached, translated, pipelines, skipped] = prepared.slice(1).map(Number)
+      const [ok, total, cached, translated, pipelines, skipped] = prepared.slice(1).map(value => value == null ? null : Number(value)) as [number, number, number, number, number | null, number]
       this.compileLimit = null
       this.compatibility = false
       this.done = ok + skipped
       this.total = total
       this.cached = cached
       this.newlyTranslated = translated
-      this.pipelines = pipelines
+      if (pipelines != null) this.pipelines = pipelines
       this.skipped = skipped
       return true
     }

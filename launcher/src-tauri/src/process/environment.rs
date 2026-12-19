@@ -211,6 +211,7 @@ pub(super) fn build(
 }
 
 struct LaunchAdapter<'a> {
+    #[allow(dead_code)] // Read by the Linux shell's WARP preflight only.
     warp: Option<&'a std::ffi::OsStr>,
     display: Option<(u32, u32)>,
     nvidia_arch: fn() -> Option<String>,
@@ -225,7 +226,7 @@ fn build_for_adapter(
     adapter: LaunchAdapter<'_>,
 ) -> Result<Command> {
     let LaunchAdapter {
-        warp,
+        warp: _,
         display,
         nvidia_arch,
     } = adapter;
@@ -291,37 +292,41 @@ fn build_for_adapter(
     };
     child.env("LARP_SHADER_REPLACE", dir);
     let launch = &config.launch;
-    if kind == Kind::Shaders {
-        // Match the screen effects selected during play without requiring a writable profile.
-        if paths.data_dir.is_absolute() {
-            child.env("LARP_DATA_DIR", &paths.data_dir);
-        }
-        // shader_cache::pipeline_host bypasses the offline hardware host for WARP.
-        // Keep software validation independent of gameplay's plugin settings.
-        if (!crate::platform::WRAPPED && launch.prepare_mode != "balanced")
-            || warp.is_some_and(|v| v == "1")
-        {
-            return Ok(child);
-        }
-    } else {
+    // Preparing shaders runs with the gameplay environment (the recorded
+    // pipelines are prepared for it), but writes nothing and goes on without
+    // a usable data folder, which only Play needs.
+    let play = kind == Kind::Play;
+    {
         // A moved game folder can leave a stale, automatically saved path (#311).
         // Only a missing file should fall back. Keep reporting invalid or inaccessible paths.
         let saved_bindings = !paths.bindings.as_os_str().is_empty()
-            && paths
-                .bindings
-                .try_exists()
-                .context("Checking the key bindings file (Settings → Launcher → Folders → Key bindings file)")?;
-        if saved_bindings {
+            && match paths.bindings.try_exists() {
+                Ok(exists) => exists,
+                Err(_) if !play => false,
+                Err(error) => {
+                    return Err(error).context(
+                        "Checking the key bindings file (Settings → Launcher → Folders → Key bindings file)",
+                    );
+                }
+            };
+        if saved_bindings && play {
             config::validate_path("bindings", &paths.bindings)
                 .context("Key bindings file (Settings → Launcher → Folders → Key bindings file)")?;
         }
-        let data = config::data_dir(&paths.data_dir)?;
-        child.env("LARP_DATA_DIR", data);
+        match config::data_dir(&paths.data_dir) {
+            Ok(data) => {
+                child.env("LARP_DATA_DIR", data);
+            }
+            Err(error) if !play => {
+                eprintln!("data folder unavailable, preparing without saved settings: {error:#}");
+            }
+            Err(error) => return Err(error),
+        }
         let bindings_file = if saved_bindings {
             Some(paths.bindings.clone())
         } else if ctx.inherited("LARP_MNK_BINDINGS").is_some() {
             None
-        } else if !write {
+        } else if !write || !play {
             Some(crate::bindings::resolve_path(
                 Path::new(""),
                 &paths.game_dir,
@@ -408,13 +413,13 @@ fn build_for_adapter(
         Values::new()
     };
     let mut choice = FrameGenChoice::resolve(|key| ctx.inherited(key), &saved_settings);
-    // Auto picks Intel's frame generation where there is no DLSS frame
-    // generation (no Streamline) and its libraries are there: FSR's trails the
-    // shadow and rear of a driven vehicle where XeSS's does not.
+    // Auto picks Intel's frame generation where DLSS frame generation cannot
+    // run (no Streamline, or not an NVIDIA card) and its libraries are there:
+    // FSR's trails the shadow and rear of a driven vehicle where XeSS's does not.
     if choice.xess.is_none()
         && ctx.inherited("LARP_XESS_FG").is_none()
         && matches!(choice.generator, DEFAULT | "")
-        && streamline_dir.is_none()
+        && (streamline_dir.is_none() || nvidia_arch().is_none())
         && xess_dir.join("libxess_fg.dll").is_file()
         && xess_dir.join("libxell.dll").is_file()
     {
@@ -523,10 +528,6 @@ fn build_for_adapter(
             child.env("LARP_DUALSENSE", "auto").env("LARP_DS_SDL", "1");
         }
     }
-    if !crate::platform::WRAPPED && kind == Kind::Shaders {
-        return Ok(child);
-    }
-
     if launch.dlss_preset != DEFAULT {
         child.env("LARP_DLSS_PRESET", &launch.dlss_preset);
     }
@@ -576,7 +577,7 @@ fn build_for_adapter(
     if launch.weather_fix {
         child.env("LARP_WEATHER_FIX", "1");
     }
-    if kind == Kind::Play && launch.rain_fix {
+    if launch.rain_fix {
         child.env("LARP_RAIN_FIX", "1");
     } else {
         child.env_remove("LARP_RAIN_FIX");

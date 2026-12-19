@@ -38,7 +38,12 @@ function saveConfig(flashLabel?: string, edit?: ConfigEdit, retryEdit?: () => Pr
   const localLaunchKeys = new Set<string>([
     'mfgUnlocker',
     'ultimateEdition',
-    'viceCityPack',
+    'addOnPack',
+    'overlayLanguage',
+    'pipelineWorkers',
+    'cpuOptimized',
+    'diagnosticMode',
+    'customEnv',
     'gameLanguage',
     'disableNativeMods',
     'autoMinimize',

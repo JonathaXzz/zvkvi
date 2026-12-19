@@ -508,6 +508,18 @@ impl Runner {
                         }
                         "Shader preparation incomplete".into()
                     }
+                    Ok(report) if report.exit.success() && kind == Kind::Shaders && config.launch.prepare_mode != "fast" => {
+                        let preparation = &report.diagnostics.preparation;
+                        match &preparation.pipeline_unavailable {
+                            Some(reason) => format!(
+                                "Shaders prepared; pipelines not prepared: {reason}. Run Prepare Shaders again when this is resolved."
+                            ),
+                            None if !preparation.pipeline_complete => {
+                                "Shaders prepared; recorded pipeline preparation was not confirmed".into()
+                            }
+                            None => format!("{} finished", kind.label()),
+                        }
+                    }
                     Ok(report) if report.exit.success() => format!("{} finished", kind.label()),
                     Ok(report) if kind == Kind::Profile && report.exit.code() == Some(3) => {
                         "NVIDIA shader profile needs no changes".into()
@@ -658,7 +670,18 @@ impl Runner {
         output.status.total = None;
         self.check_cancelled()?;
         match report {
-            Ok(report) if report.exit.success() => output.note("First start: shaders prepared"),
+            Ok(report) if report.exit.success() => {
+                let preparation = &report.diagnostics.preparation;
+                if let Some(reason) = &preparation.pipeline_unavailable {
+                    output.note(format!(
+                        "First start: shaders prepared; pipelines not prepared: {reason}. Run Prepare Shaders again when this is resolved."
+                    ));
+                } else if !preparation.pipeline_complete {
+                    output.note("First start: shaders prepared; recorded pipeline preparation was not confirmed");
+                } else {
+                    output.note("First start: shaders prepared");
+                }
+            }
             Ok(_) => output.note("First start: shader preparation failed; the game compiles its pipelines itself"),
             Err(error) => output.note(format!(
                 "First start: shader preparation failed ({error:#}); the game compiles its pipelines itself"

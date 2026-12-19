@@ -2036,4 +2036,7 @@ export default {
   "Mods are off": "모드가 꺼져 있습니다",
   "Add a mod": "모드 추가",
   "Open mods folder": "모드 폴더 열기",
+  "PC Setup": "PC 설정",
+  "VODKA-RDNA {0} is available": "VODKA-RDNA {0} 버전 사용 가능",
+  "VODKA-RDNA version": "VODKA-RDNA 버전",
 } satisfies Record<string, string>

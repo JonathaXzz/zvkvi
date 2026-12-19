@@ -8,6 +8,11 @@ export interface SettingCopy {
 }
 
 export const settingCopy: Record<string, SettingCopy> = {
+  graphicsPreset: {
+    label: 'Graphics Quality Preset',
+    description:
+      'Hardware-gated tiers: higher tiers unlock with your VRAM and RAM and hold the graphics settings. Override unlocks every tier and setting.',
+  },
   preset: {
     label: 'Quality preset',
     description:
@@ -23,6 +28,10 @@ export const settingCopy: Record<string, SettingCopy> = {
     description:
       'Renders below your display resolution and rebuilds a sharp image from it. Auto picks the best method for your GPU. TAAU is the game’s own upscaler.',
     impact: { GPU: 2 },
+  },
+  fsr_version: {
+    label: 'FSR version',
+    description: 'Which AMD FSR runs: FSR 4 or FSR 3.1. Auto uses FSR 4 on RX 9000 cards and FSR 3.1 on older cards.',
   },
   upscaler_mode: {
     label: 'Upscaling mode',
@@ -61,6 +70,11 @@ export const settingCopy: Record<string, SettingCopy> = {
     label: 'NVIDIA Reflex',
     description:
       'Reduces input latency by keeping the CPU from queuing frames ahead of the GPU. Boost also holds GPU clocks high, at the cost of more power.',
+    impact: { Latency: 3 },
+  },
+  anti_lag: {
+    label: 'AMD Anti-Lag 2',
+    description: 'The Radeon driver starts each game tick as late as the card can take its frame, so input shows sooner. Radeon, Adrenalin 24 or newer.',
     impact: { Latency: 3 },
   },
   frame_warp: {
@@ -109,13 +123,19 @@ export const settingCopy: Record<string, SettingCopy> = {
   heat_haze: { label: 'Heat haze', description: 'Shimmer above hot roads and engines.', impact: { GPU: 1 } },
   neural_rendering: {
     label: 'Neural Rendering',
-    description: 'AI-enhanced lighting for RTX GPUs. Uses a lot of performance and VRAM.',
+    description:
+      'Runs the DLSS 5 network after FSR or XeSS on RX 7000 and RX 9000 cards. Needs a model made from your own nvngx_dlssnr.dll. Uses a lot of performance and VRAM.',
     impact: { GPU: 3, VRAM: 3 },
     tag: 'DLSS 5',
   },
   neural_rendering_scale: {
     label: 'Neural Rendering resolution',
     description: 'Lower values raise the frame rate, with softer lighting detail.',
+  },
+  neural_reuse: {
+    label: 'Neural Rendering frame reuse',
+    description: 'Frames rebuilt after each one the network runs on. More frames per second for some card memory; fast motion looks worse.',
+    impact: { GPU: 2, VRAM: 1 },
   },
   display_mode: { label: 'Display mode', description: 'Alt+Enter switches between them in game.' },
   resolution: { label: 'Resolution', impact: { GPU: 3, VRAM: 2 } },
@@ -146,6 +166,10 @@ export const settingCopy: Record<string, SettingCopy> = {
   },
   hdr_brightness: { label: 'Picture brightness', description: 'Overall picture brightness in HDR.' },
   perfOverlay: { label: 'Performance overlay' },
+  overlayLanguage: {
+    label: 'F10 Menu Language',
+    description: 'Language of the in-game F9 and F10 overlays. Auto follows the launcher.',
+  },
   panel_scale: { label: 'Performance overlay size' },
   perf_alerts: { label: 'Performance alerts' },
   hidePipelineBanner: {
@@ -184,6 +208,10 @@ export const settingCopy: Record<string, SettingCopy> = {
     label: 'Sprint input',
     description:
       'How the Sprint key is sent to the game. Match your in-game controller layout.',
+  },
+  swap_face_buttons: {
+    label: 'Swap A/B and X/Y',
+    description: 'Match Nintendo controller labels in the game and the F10 menu. Keyboard bindings stay unchanged.',
   },
   dsInput: {
     label: 'PlayStation controller input',
@@ -237,7 +265,7 @@ export const settingCopy: Record<string, SettingCopy> = {
     tag: 'Beta',
   },
   ultimateEdition: { label: 'Ultimate Edition', description: 'Turn on if you own it.' },
-  viceCityPack: { label: 'Vice City Pack', description: 'Turn on if you own it.' },
+  addOnPack: { label: 'Add-on Pack', description: 'Turn on if you own it.' },
   language: { label: 'Language' },
   uiScale: { label: 'Interface size' },
   theme: { label: 'Theme' },
@@ -248,7 +276,7 @@ export const settingCopy: Record<string, SettingCopy> = {
     description: 'Starts the game directly, without opening the launcher.',
   },
   version: { label: 'Version', description: 'Check for updates, or install an earlier version.' },
-  gameDir: { label: 'Game', description: 'The folder with game_scarlett_master.exe.' },
+  gameDir: { label: 'Game', description: 'The folder with MicrosoftGame.config and the game executable it names.' },
   larpExe: { label: 'VODKA core' },
   dataDir: { label: 'Saves and settings' },
   cacheDir: { label: 'Shader cache', description: 'Compiled shaders. Keep it on a fast SSD.' },
@@ -291,7 +319,25 @@ export const settingCopy: Record<string, SettingCopy> = {
   prepareMode: {
     label: 'Shader preparation',
     description:
-      'How many shaders VODKA compiles before the game starts. Full prevents the most stutter. Fast starts sooner but stutters more.',
+      'What Prepare Shaders does. Full also prepares the recorded pipelines and prevents the most stutter. Fast translates shaders only and stutters more.',
+  },
+  pipelineWorkers: {
+    label: 'Shader compilation threads',
+    description: 'Threads that compile pipelines while you play and prepare shaders. Auto sizes them by your CPU.',
+    impact: { CPU: 2 },
+  },
+  cpuOptimized: {
+    label: 'Zen 5 build',
+    description: 'Starts vodka-znver5.exe, built for AMD Zen 5 (AVX-512), on a CPU that runs it. Logs say why it was not used.',
+  },
+  diagnosticMode: {
+    label: 'Diagnostic Mode',
+    description:
+      'Captures the most debug info for a bug report: debug logs, D3D12 DRED and debug layer, stall dumps, full backtraces and crash minidumps. Lowers FPS.',
+  },
+  customEnv: {
+    label: 'Custom Environment Variables',
+    description: 'Extra variables for vodka.exe. They come after the launcher\'s own, so they override them.',
   },
   lazyPipelines: {
     label: 'Compile shaders on demand',

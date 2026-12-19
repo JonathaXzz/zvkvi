@@ -420,7 +420,7 @@ async function applySetupFix(id: string): Promise<boolean> {
     } else if (id === 'gpu') {
       await invoke<void>('open_link', { name: 'larpcity-releases' })
     } else if (id === 'driver') {
-      await invoke<void>('open_link', { name: 'nvidia-driver' })
+      await invoke<void>('open_link', { name: state.hardware?.vendorId === 0x1002 ? 'amd-driver' : 'nvidia-driver' })
     } else {
       if (['nvprofile', 'gpupref', 'shaders'].includes(id)) await state.runtimeAuto?.stop()
       state.setupResults[id] = await invoke<string>('pc_fix', { config: state.config, id })
@@ -510,6 +510,11 @@ async function applyAllSetupFixes(): Promise<void> {
   setNotice(reboot ? t('Recommended fixes applied. Restart Windows so the pagefile / GPU scheduling changes take effect.') : t('Recommended fixes applied.'))
 }
 
+// The compute class the game sizes its compile workers by (`larp_core::cpu`).
+function cpuTierLabel(tier: string): string {
+  return ({ low: 'Entry-level', mid: 'Mid-range', high: 'High-end', enthusiast: 'Enthusiast' } as Record<string, string>)[tier] ?? tier
+}
+
 function renderHardware(): string {
   const hw = state.hardware
   const unknown = state.hardwarePending ? t('Detecting…') : t('Not reported')
@@ -519,8 +524,10 @@ function renderHardware(): string {
   const facts = [
     [t('Graphics'), compactGpuName(hw?.gpu)],
     [t('VRAM'), hw?.vramBytes ? t('{0} GB', Math.round(hw.vramBytes / 2 ** 30)) : unknown],
-    [t('Driver'), version || (driver?.detail ? backendText(driver.detail) : state.setupLoading ? t('Checking…') : t('Not reported'))],
-    [t('CPU'), hw?.logicalCores ? t('{0} threads', hw.logicalCores) : unknown],
+    [t('Driver'), (hw?.amdDriver && `Adrenalin ${hw.amdDriver}`) || version || (driver?.detail ? backendText(driver.detail) : state.setupLoading ? t('Checking…') : t('Not reported'))],
+    [t('CPU'), hw?.cpu?.name ? `${hw.cpu.name} · ${t('{0} threads', hw.cpu.threads || hw.logicalCores)} · ${t(cpuTierLabel(hw.cpu.tier))}`
+      : hw?.logicalCores ? t('{0} threads', hw.logicalCores) : unknown],
+    [t('RAM'), hw?.ramBytes ? t('{0} GB', Math.round(hw.ramBytes / 2 ** 30)) : unknown],
     [t('OS'), hw?.os || unknown],
   ]
   return `<dl class="system-hardware">${facts.map(([label, value]) =>

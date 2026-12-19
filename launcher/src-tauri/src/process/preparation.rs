@@ -35,6 +35,31 @@ pub(super) struct Preparation {
     pub(super) unsupported_mesh: bool,
     pub(super) cache_error: bool,
     pub(super) console_rejected: bool,
+    /// Why this core could not prepare the recorded pipelines (`PIPELINE_UNAVAILABLE`).
+    pub(super) pipeline_unavailable: Option<String>,
+    /// Every recorded pipeline was prepared and its cache read back (`PIPELINE_COMPLETE n/n`).
+    pub(super) pipeline_complete: bool,
+}
+
+/// The reason a `PIPELINE_UNAVAILABLE <reason>` line gives, in words.
+pub(super) fn pipeline_unavailable(text: &str) -> Option<String> {
+    let reason = text.trim().strip_prefix("PIPELINE_UNAVAILABLE ")?;
+    Some(match reason {
+        "missing-list" => "no recorded pipeline list is available".into(),
+        "missing-settings" => "game settings are not available".into(),
+        "missing-containers" => "some recorded pipelines refer to missing shader containers".into(),
+        "process-specific-samplers" => "some pipeline samplers cannot be reused between launches".into(),
+        "no-eligible-pipelines" => "no recorded pipelines were eligible for preparation".into(),
+        _ => format!("recorded pipeline preparation is unavailable ({reason})"),
+    })
+}
+
+/// `PIPELINE_COMPLETE n/n` with every one of `n > 0` pipelines done.
+pub(super) fn pipeline_complete(text: &str) -> bool {
+    let Some((done, total)) = text.trim().strip_prefix("PIPELINE_COMPLETE ").and_then(|c| c.split_once('/')) else {
+        return false;
+    };
+    matches!((done.parse::<u64>(), total.parse::<u64>()), (Ok(done), Ok(total)) if total > 0 && done == total)
 }
 
 impl Preparation {
@@ -54,7 +79,8 @@ impl Preparation {
         let (prepared, total) = counts.split_once('/')?;
         let (cached, rest) = rest.split_once(" cached, ")?;
         let (translated, rest) = rest.split_once(" newly translated, ")?;
-        let (pipelines, rest) = rest.split_once(" pipelines, ")?;
+        // This core reports no pipeline count there (`PIPELINE_COMPLETE` does).
+        let (pipelines, rest) = rest.split_once(" pipelines, ").unwrap_or(("0", rest));
         let skipped = Self::count(rest.strip_suffix(" skipped)")?)?;
         Self::count(cached)?;
         Self::count(translated)?;
@@ -66,6 +92,20 @@ impl Preparation {
 
     pub(super) fn observe(&mut self, line: &Line) {
         if line.source == "stdout" {
+            if let Some(reason) = pipeline_unavailable(&line.text) {
+                match &mut self.pipeline_unavailable {
+                    Some(existing) => {
+                        existing.push_str("; ");
+                        existing.push_str(&reason);
+                    }
+                    None => self.pipeline_unavailable = Some(reason),
+                }
+                return;
+            }
+            if pipeline_complete(&line.text) {
+                self.pipeline_complete = true;
+                return;
+            }
             if let Some((prepared, total, pipelines)) = Self::summary(&line.text) {
                 self.report = Some((prepared, total, pipelines));
                 self.no_shaders = (prepared == 0).then_some(total);

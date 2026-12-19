@@ -1988,4 +1988,6 @@ export default {
   "Mods are off": "MOD はオフです",
   "Add a mod": "MOD を追加",
   "Open mods folder": "MOD フォルダーを開く",
+  "VODKA-RDNA {0} is available": "VODKA-RDNA {0} が利用可能です",
+  "VODKA-RDNA version": "VODKA-RDNA のバージョン",
 } satisfies Record<string, string>

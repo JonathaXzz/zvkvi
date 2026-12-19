@@ -989,7 +989,7 @@ function mountShell(): void {
       </div>
 
       <header class="top" data-tauri-drag-region>
-        <div class="brand" data-tauri-drag-region>${brandMark}<b data-tauri-drag-region>VODKA</b></div>
+        <div class="brand" data-tauri-drag-region title="VODKA-RDNA, based on VODKA by skuza and VGLALALA">${brandMark}<b data-tauri-drag-region>VODKA-RDNA</b></div>
         <nav class="nav" role="tablist" aria-label="${tx('Primary views')}">
           <span class="slab"></span>
           ${primary.map(id => `<button class="nv" id="tab-${id}" role="tab" data-tab="${id}" aria-controls="pane"
@@ -999,13 +999,9 @@ function mountShell(): void {
         </nav>
         <div class="grow" data-tauri-drag-region></div>
         <div class="rail-links">
-          <button type="button" class="rail-link fluxer" data-action="open-link" data-link="fluxer" aria-label="${tx('Join Fluxer')}" title="${tx('Join the VODKA server on Fluxer')}">
-            <span class="rail-link-icon">${icons.fluxer}</span>
-            <span class="rail-link-text"><strong>${tx('Join Fluxer')}</strong><small>${tx('VODKA community')}</small></span>
-          </button>
-          <button type="button" class="rail-link kofi" data-action="open-link" data-link="kofi" aria-label="${tx('Support VODKA')}" title="${tx('Support VODKA on Ko-fi')}">
-            <span class="rail-link-icon">${icons.kofi}</span>
-            <span class="rail-link-text"><strong>${tx('Support VODKA')}</strong><small>${tx('Buy me a Ko-fi')}</small></span>
+          <button type="button" class="rail-link releases" data-action="open-link" data-link="releases" aria-label="${tx('VODKA-RDNA releases')}" title="${tx('VODKA-RDNA releases on GitHub (VGLALALA/vodka-rdna)')}">
+            <span class="rail-link-icon">${icons.download}</span>
+            <span class="rail-link-text"><strong>${tx('Releases')}</strong><small>VGLALALA/vodka-rdna</small></span>
           </button>
         </div>
       </header>

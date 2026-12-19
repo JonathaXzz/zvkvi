@@ -31,6 +31,8 @@ function fixture(arch = 'ampere') {
     hdrSliderFields: [], writes: [], pendingSettingWrites: {}, packages: [], runtimesChecked: true,
     t, tx: t, listSeparator: () => ', ', esc: String, icons: {}, launchFields, consoleField: launchFields.find(f => f.key === 'console'),
     isLaunchModified: () => false, defaultUpscalerMode, outputSize, segmentedTitleControls,
+    // vodka-rdna: the hardware-gated tier is off (Override) in these fixtures.
+    isLockedGraphicsKey: () => false,
     isNvidiaGpu: () => arch !== 'rdna3', isBusyProcess: () => false, getFieldDimState: () => ({ disabled: false }),
     renderFitHint: () => '', renderResolutionSelectHtml: () => app.defaultResolutionLabel(),
     renderProfileSelect: () => '<select>',

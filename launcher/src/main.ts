@@ -18,6 +18,8 @@ import {
 } from './pages/keybinds'
 import { appendLogs, refreshLogs, setAutoScroll, showProcessResult } from './pages/logs'
 import { changeMods, refreshMods, setMod } from './pages/mods'
+import { handleRdnaChange, handleRdnaClick } from './rdna'
+import { renderDriverBlockedBanner } from './rdna-view'
 import {
   ingestLogMetrics,
   resetLiveMetrics,
@@ -107,6 +109,7 @@ import './style.css'
 import './shell.css'
 import './redesign.css'
 import './brand-dawn.css'
+import './rdna.css'
 import { showRow, stepRow } from './pages/settings/selector'
 
 function wireEvents(): void {
@@ -135,7 +138,11 @@ function wireEvents(): void {
     if (!button || (state.updateInstalling && !button.closest('.win-controls'))) return
 
     try {
-      if (button.dataset.rowReset !== undefined) document.querySelector<HTMLButtonElement>('.focused .revert-btn, .focused [data-clear-path]')?.click()
+      const rdnaButton = button.dataset.envPresetKey || button.dataset.envRemove || button.dataset.hookRemove ||
+        button.dataset.modRemove || button.dataset.openFolder || ['hardware-preset', 'graphics-override',
+        'graphics-relock', 'add-custom-env', 'add-script-hook', 'mods-add', 'zip-logs', 'toggle-diagnostic'].includes(button.dataset.action ?? '')
+      if (rdnaButton) await handleRdnaClick(button, changeMods)
+      else if (button.dataset.rowReset !== undefined) document.querySelector<HTMLButtonElement>('.focused .revert-btn, .focused [data-clear-path]')?.click()
       else if (button.dataset.sub) selectSub(button.dataset.sub)
       else if (button.dataset.use) revealSetting(button.dataset.use)
       else if (button.dataset.runnerAction) {
@@ -214,7 +221,7 @@ function wireEvents(): void {
           await changePath('mfgUnlocker', '')
         } else {
           const defVal = state.boot.defaultLaunch[key as keyof LaunchOptions]
-          setLaunchOptionValue(key as keyof LaunchOptions, defVal)
+          if (typeof defVal !== 'object' || defVal === null) setLaunchOptionValue(key as keyof LaunchOptions, defVal)
         }
       } else if (button.dataset.logFilter) {
         state.logFilter = button.dataset.logFilter as LogFilter
@@ -256,7 +263,9 @@ function wireEvents(): void {
   app.addEventListener('change', event => {
     if (state.updateInstalling) return
     const target = event.target as HTMLInputElement | HTMLSelectElement
-    if (target.dataset.profileSelect !== undefined) {
+    if (target.dataset.envVal !== undefined || target.dataset.hookToggle !== undefined) {
+      handleRdnaChange(target, changeMods)
+    } else if (target.dataset.profileSelect !== undefined) {
       const form = el('new-profile')
       if (target.value) {
         if (form) form.hidden = true
@@ -629,6 +638,8 @@ async function detectHardware(): Promise<void> {
     state.hardware = await invoke<Hardware>('hardware_info')
   } finally {
     state.hardwarePending = false
+    const driver = el('driver-block')
+    if (driver) driver.innerHTML = renderDriverBlockedBanner()
     if (state.tab === 'Play') {
       updateFactsBar()
       updateQuickGraphics()

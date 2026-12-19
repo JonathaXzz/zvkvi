@@ -1,4 +1,5 @@
 import { backendText } from './backend-text'
+import { isLockedGraphicsKey, lockedHint } from './rdna-lock'
 import {
   allowsNative,
   automaticSwitchOptions,
@@ -280,6 +281,8 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (state.config?.linux?.pins && Object.hasOwn(state.config.linux.pins, key)) {
     return { disabled: true, offHint: t('Pinned in Settings → Launcher') }
   }
+  // vodka-rdna: the hardware-gated tier holds the graphics rows until Override.
+  if (isLockedGraphicsKey(key)) return { disabled: true, offHint: t(lockedHint) }
   if (state.config.launch.dsInput === 'sdl' && ['dsTriggers', 'dsTriggerStrength', 'dsLightbar'].includes(key)) {
     return { disabled: true, offHint: t('SDL mode disables adaptive triggers and light bar. USB haptics still work.') }
   }
@@ -303,21 +306,21 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     }
     if (key === 'frame_warp_reach' && !enabled) return { disabled: true, offHint: t('Turn on {0} first.', t('Reflex Frame Warp')) }
   }
-  if (key === 'neural_rendering' || key === 'neural_rendering_scale') {
-    // A stale preference must always be switchable off. The runtime checks
-    // the selected adapter, model signature and driver before collecting guides.
+  if (key === 'neural_rendering' || key === 'neural_rendering_scale' || key === 'neural_reuse') {
+    // This core runs the network on AMD cards, on FSR's or XeSS's output.
+    // A stale preference must always be switchable off.
     const enabled = settingValue('neural_rendering') === 'on'
     if (key === 'neural_rendering' && enabled) return { disabled: false }
-    if (state.boot?.platform?.runnerChoices?.length !== 0) {
-      return { disabled: true, offHint: t(friendlyDescriptions.neural_rendering) }
+    if (!['rdna3', 'rdna4'].includes(state.hardware?.arch ?? '')) {
+      return { disabled: true, offHint: t('Needs an AMD Radeon RX 7000 or RX 9000 card.') }
     }
-    if (state.hardware?.vendorId !== 0x10de || !neuralRenderingGpu(state.hardware.gpu ?? '')) {
-      return { disabled: true, offHint: t(friendlyDescriptions.neural_rendering) }
+    if (up === 'off' || up === 'dlss') {
+      return { disabled: true, offHint: t('Only with Upscaler set to FSR, XeSS or Auto.') }
     }
-    if (!['default', 'dlss', 'fsr', 'xess'].includes(up)) {
-      return { disabled: true, offHint: t('Choose DLSS, FSR or XeSS to adjust this.') }
-    }
-    if (key === 'neural_rendering_scale' && !enabled) return { disabled: true, offHint: t('Turn on {0} first.', t('Neural Rendering')) }
+    if (key !== 'neural_rendering' && !enabled) return { disabled: true, offHint: t('Turn on {0} first.', t('Neural Rendering')) }
+  }
+  if (key === 'fsr_version' && up !== 'fsr' && !(up === 'default' && !isNvidiaGpu())) {
+    return { disabled: true, offHint: t('Only when Upscaler is set to FSR.') }
   }
   if (!isNvidiaGpu() && ['dlssPreset', 'dlssInt8', 'ray_reconstruction', 'reflex', 'mfgUnlocker', 'useMfgUnlocker'].includes(key)) {
     return { disabled: true, offHint: t('DLSS needs an RTX card. FSR works on most GPUs.') }
@@ -333,8 +336,9 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     }
   }
   if (key === 'upscaler_sharpener') {
-    if (up === 'off' || up === 'xess') {
-      return { disabled: true, offHint: t('Only when Upscaler is set to DLSS, FSR or Auto.') }
+    // FSR sharpens with its own RCAS: the filter choice is for DLSS and XeSS.
+    if (up === 'off' || up === 'fsr') {
+      return { disabled: true, offHint: t('Only when Upscaler is set to DLSS, XeSS or Auto (FSR handles sharpening).') }
     }
     const sharp = settingValue('upscaler_sharpening')
     if (sharp === 'off') {

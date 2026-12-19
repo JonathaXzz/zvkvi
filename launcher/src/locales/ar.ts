@@ -1832,4 +1832,6 @@ export default {
   "Mods are off": "التعديلات متوقفة",
   "Add a mod": "إضافة تعديل",
   "Open mods folder": "فتح مجلد التعديلات",
+  "VODKA-RDNA {0} is available": "يتوفر VODKA-RDNA {0}",
+  "VODKA-RDNA version": "إصدار VODKA-RDNA",
 } satisfies Record<string, string>

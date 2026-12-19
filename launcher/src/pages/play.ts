@@ -21,6 +21,7 @@ import { ShaderStats } from '../shaderStats'
 import { state } from '../state'
 import { type LogLine, type ProcessKind } from '../types'
 import { esc } from '../ui'
+import { renderDriverBlockedBanner } from '../rdna-view'
 import { type Page, views } from '../views'
 import { consoleField } from './settings/presets'
 import { firstRunPlayHint, firstRunReady, firstRunSubtitle, renderFirstRunSetup, showFirstRun, updateFirstRunActions } from './first-run'
@@ -76,14 +77,20 @@ function updateShaderDrawer(): void {
 
   const label = el('shader-counter-label')
   if (label) label.textContent = t(state.shaderStats.label)
-  const done = state.process.done ?? state.shaderStats.done
-  const total = state.process.total ?? state.shaderStats.total
+  const shaderDone = state.process.done ?? state.shaderStats.done
+  const shaderTotal = state.process.total ?? state.shaderStats.total
+  // After the shaders, this core prepares the recorded pipelines.
+  const replay = state.shaderStats.pipelineProgress
+  const pipeline = replay && replay.total > 0 && shaderDone != null && shaderTotal != null && shaderDone >= shaderTotal ? replay : null
+  const done = pipeline?.done ?? shaderDone
+  const total = pipeline?.total ?? shaderTotal
   const hasDeterminate = done != null && total != null && total > 0
   const pct = hasDeterminate ? Math.min(100, Math.round((Math.min(done, total) / total) * 100)) : null
 
   if (msgEl) {
     if (hasDeterminate) {
-      msgEl.textContent = state.shaderStats.compatibility ? t('Translating shaders in compatibility mode')
+      msgEl.textContent = pipeline ? (done >= total ? t('Finalizing pipeline cache') : t('Preparing pipelines'))
+        : state.shaderStats.compatibility ? t('Translating shaders in compatibility mode')
         : done >= total ? t('Finishing…') : t('Preparing shaders')
     } else if (!state.process.message || /^preparing shaders$/i.test(state.process.message.trim()) || /^starting/i.test(state.process.message.trim())) {
       msgEl.textContent = state.firstRunPending ? t('Scanning game shader archives…') : t('Scanning game shader archives (~1–2 min on first pass)…')
@@ -109,10 +116,12 @@ function updateShaderDrawer(): void {
 
   if (cTrans) {
     cTrans.textContent =
-      done != null && total != null ? t('{0} / {1}', done.toLocaleString(getLanguage()), total.toLocaleString(getLanguage())) : done != null ? done.toLocaleString(getLanguage()) : '—'
+      shaderDone != null && shaderTotal != null ? t('{0} / {1}', shaderDone.toLocaleString(getLanguage()), shaderTotal.toLocaleString(getLanguage())) : shaderDone != null ? shaderDone.toLocaleString(getLanguage()) : '—'
   }
   if (cCached) cCached.textContent = state.shaderStats.cached != null ? state.shaderStats.cached.toLocaleString(getLanguage()) : '—'
-  if (cPipes) cPipes.textContent = state.shaderStats.pipelines != null ? state.shaderStats.pipelines.toLocaleString(getLanguage()) : '—'
+  if (cPipes) cPipes.textContent = replay?.total
+    ? t('{0} / {1}', replay.done.toLocaleString(getLanguage()), replay.total.toLocaleString(getLanguage()))
+    : state.shaderStats.pipelines != null ? state.shaderStats.pipelines.toLocaleString(getLanguage()) : '—'
   if (cElapsed) {
     cElapsed.textContent = state.telemetry.startedAt ? formatDuration(Date.now() - state.telemetry.startedAt) : '00:00'
   }
@@ -135,7 +144,10 @@ function playHeading(): [string, string] {
   }
   const gpu = compactGpuName(state.hardware?.gpu)
   const vram = state.hardware?.vramBytes
-  return [firstRunReady() ? t('Ready to play') : firstRunPlayHint(), vram ? t('{0} · {1} VRAM', gpu, formatBytes(vram)) : gpu]
+  // vodka-rdna: the CPU and its compute class, which size the compile workers.
+  const cpu = state.hardware?.cpu
+  const cpuPart = cpu?.name ? ` · ${cpu.name} · ${t('Compute {0}', cpu.compute.toFixed(1))}` : ''
+  return [firstRunReady() ? t('Ready to play') : firstRunPlayHint(), (vram ? t('{0} · {1} VRAM', gpu, formatBytes(vram)) : gpu) + cpuPart]
 }
 
 function renderFactsBarInner(): string {
@@ -198,6 +210,7 @@ function updateQuickGraphics(): void {
 
 export function launchNotices(): string {
   return `
+      <div id="driver-block">${renderDriverBlockedBanner()}</div>
       <section id="crash-card" tabindex="-1" aria-labelledby="crash-title" hidden></section>
       <div class="update-banner" id="update-banner" role="region" aria-label="${tx('VODKA update')}" hidden></div>
       <div class="callout" id="shader-result" hidden>

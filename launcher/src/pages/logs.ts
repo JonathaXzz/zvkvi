@@ -39,7 +39,7 @@ function refineFailureNotice({ kind, message: raw, startupError, total }: Proces
   }
   if (startupError === 'gameBuild') {
     return {
-      text: 'Unsupported game build. Choose a folder with an unmodified game_scarlett_master.exe from a supported build.',
+      text: 'Unsupported game build. Choose a folder with an unmodified game executable from a supported build.',
       actions: [{ label: 'Choose Folder', action: 'notice-pick-game', primary: true }, logs],
     }
   }
@@ -179,6 +179,9 @@ function renderLogActions(): string {
   return `<div class="console-actions log-header-actions">
     <button type="button" class="btn sm" data-action="copy-diagnostics">${icons.copy}<span>${tx('Copy diagnostics')}</span></button>
     <button type="button" class="btn sm" data-action="open-logs">${icons.folder}<span>${tx('Open Logs Folder')}</span></button>
+    <button type="button" class="btn sm" data-action="zip-logs" title="${tx('Packs launcher.log, crashes.log and minidumps into one zip for a bug report.')}">${icons.download}<span>${tx('Zip logs')}</span></button>
+    <button type="button" class="btn sm" data-action="toggle-diagnostic" aria-pressed="${Boolean(state.config.launch.diagnosticMode)}"
+      title="${tx('Captures maximum debug info (debug logs, full D3D12 DRED, D3D12 Debug Layer, stall stack dumps, full backtraces, crash minidumps). Lowers FPS — use when reproducing a crash.')}">${icons.spark}<span>${tx('Diagnostic Mode')}</span></button>
   </div>`
 }
 

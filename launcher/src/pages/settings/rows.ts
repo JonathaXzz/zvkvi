@@ -16,6 +16,7 @@ import { renderKeybindsTab } from '../keybinds'
 import { renderLauncherRows } from '../settings-launcher-rows'
 import { renderPresetRow, consoleField, renderConsoleProfileControl } from './presets'
 import type { Section } from './sections'
+import { renderCustomEnv, renderHardwarePresets } from '../../rdna-view'
 
 function renderAppearanceSection(): string {
   const active = detectActivePreset(state.config.theme)
@@ -102,6 +103,8 @@ function fields(keys: string[], filtering = false): string {
       if (key === 'useMfgUnlocker' && !unlockerRelevant()) return ''
     }
     switch (key) {
+      case 'graphicsPreset': return renderHardwarePresets()
+      case 'customEnv': return renderCustomEnv()
       case 'preset': return renderPresetRow()
       case 'console': return renderLaunchFieldRow(consoleField, renderConsoleProfileControl())
       case 'experimental': return renderSubviewLink('experimental')
@@ -159,7 +162,7 @@ export function renderSection(section: Section, filtering: boolean): string {
     }
     case 'graphics':
       // Presets sit above the list. Search still finds them as a row.
-      if (!filtering) return fields(['console']) +
+      if (!filtering) return renderHardwarePresets() + fields(['console']) +
         groups.graphics!.slice(1).map(([label, keys]) => group(label, fields(keys))).join('')
     // falls through
     default:

@@ -25,7 +25,7 @@ export const pathFields: PathFieldMeta[] = [
     key: 'gameDir',
     label: 'Game Folder',
     shortLabel: 'Game',
-    help: 'Folder containing game_scarlett_master.exe',
+    help: 'Folder with MicrosoftGame.config and the game executable',
   },
   {
     key: 'larpExe',
@@ -239,9 +239,9 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'prepareMode',
     label: 'Shader preparation',
-    description: 'Full prevents stutter best. Balanced is quicker. Fast skips ahead with more stutter.',
+    description: 'Full also prepares the recorded pipelines and prevents stutter best. Fast translates shaders only, with more stutter.',
     control: 'select',
-    choices: [['full', 'Full'], ['balanced', 'Balanced'], ['fast', 'Fast']],
+    choices: [['full', 'Full'], ['fast', 'Fast']],
   },
   {
     key: 'gpuCrashDiagnostics',
@@ -340,9 +340,41 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
-    key: 'viceCityPack',
-    label: 'Vice City Pack',
+    key: 'addOnPack',
+    label: 'Add-on Pack',
     description: 'Enable if you own this pack.',
+    control: 'toggle',
+  },
+  {
+    key: 'overlayLanguage',
+    label: 'F10 Menu Language',
+    description: 'Language of the in-game F10 settings overlay (LARP_OVERLAY_LANG). Auto follows launcher, game, or Windows language.',
+    control: 'select',
+    choices: [
+      ['auto', 'Auto'],
+      ['en', 'English'],
+      ['zh-CN', '简体中文'],
+    ],
+  },
+  {
+    key: 'pipelineWorkers',
+    label: 'Shader compilation threads',
+    description: 'Pipeline compile threads (LARP_PIPELINE_WORKERS, also for Prepare Shaders). Leave blank for Auto.',
+    control: 'integer',
+    min: 1,
+    max: 32,
+    placeholder: 'Auto',
+  },
+  {
+    key: 'cpuOptimized',
+    label: 'Zen 5 build',
+    description: 'Starts vodka-znver5.exe on an AMD Zen 5 CPU that runs it. Logs say why it was not used.',
+    control: 'toggle',
+  },
+  {
+    key: 'diagnosticMode',
+    label: 'Diagnostic Mode',
+    description: 'Captures maximum debug info (debug logs, full D3D12 DRED, D3D12 Debug Layer, stall stack dumps, full backtraces, crash minidumps). Lowers FPS — use when reproducing a crash.',
     control: 'toggle',
   },
 ]
@@ -522,15 +554,18 @@ export const worldFields: string[] = ['texture_detail', 'draw_scale', 'crowd_den
 /** Dedicated Upscaling & Frame Gen tab fields. */
 export const upscalingTabFields: string[] = [
   'upscaler',
+  'fsr_version',
   'upscaler_mode',
   'ray_reconstruction',
   'neural_rendering',
   'neural_rendering_scale',
+  'neural_reuse',
   'upscaler_sharpening',
   'frame_generation',
   'frame_generator',
   'useMfgUnlocker',
   'reflex',
+  'anti_lag',
   'frame_warp',
   'frame_warp_reach',
 ]
@@ -562,7 +597,7 @@ export const advancedEngineFields: string[] = [
   'sync_interval',
 ]
 
-export const advancedOverrideFields: string[] = ['mfgUnlocker', 'ultimateEdition', 'viceCityPack']
+export const advancedOverrideFields: string[] = ['mfgUnlocker', 'ultimateEdition', 'addOnPack']
 
 /** Friendly player-facing description overrides for common settings.ini fields. */
 export const friendlyDescriptions: Record<string, string> = {
@@ -581,10 +616,14 @@ export const friendlyDescriptions: Record<string, string> = {
   upscaler: '',
   upscaler_mode: 'Higher quality looks sharper. Performance gives more FPS.',
   ray_reconstruction: 'Uses AI to make ray-traced reflections and shadows cleaner.',
-  neural_rendering: 'Experimental AI lighting boost for RTX GPUs. Heavy on FPS and VRAM.',
+  neural_rendering: 'Experimental DLSS 5 lighting and detail on FSR or XeSS, off by default. RX 7000 and RX 9000 cards. Needs a model made from your own nvngx_dlssnr.dll (see the README).',
+  neural_reuse: 'Frames rebuilt after each one the network runs on. More FPS for some card memory; fast motion looks worse.',
+  fsr_version: 'Which AMD FSR runs: FSR 4 or FSR 3.1. Auto uses FSR 4 on RX 9000 cards and FSR 3.1 on older cards.',
+  anti_lag: 'AMD Anti-Lag 2: the Radeon driver starts each game tick as late as the card can take its frame. Adrenalin 24 or newer.',
+  swap_face_buttons: 'Match Nintendo controller labels in the game and the F10 menu. Keyboard bindings stay unchanged.',
   neural_rendering_scale: 'Lower values boost FPS with softer AI lighting.',
   upscaler_sharpening: '',
-  upscaler_sharpener: 'RCAS looks natural, CAS (DLSS) boosts detail, NIS sharpens edges.',
+  upscaler_sharpener: 'AMD RCAS/CAS filter for DLSS and XeSS: RCAS prevents halos and damps RT grain (default); CAS adds extra micro-contrast pop.',
   frame_generation: 'Adds extra frames for smoother motion.',
   frame_generator: 'DLSS needs an RTX card. FSR works on most GPUs.',
   reflex: 'Lowers input lag. Boost keeps GPU clocks high.',
@@ -640,6 +679,8 @@ export const titleSwitchOff: Partial<Record<string, string>> = {
   ray_reconstruction: 'off',
   neural_rendering: 'off',
   frame_warp: 'off',
+  anti_lag: 'off',
+  swap_face_buttons: 'off',
 }
 
 export const automaticSwitchOptions: SegmentedOption[] = [
@@ -662,16 +703,18 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
   ],
   frame_rate: [
     { value: 'default', label: 'Auto' },
-    { value: '20', label: '20' },
-    { value: '30', label: '30' },
-    { value: '40', label: '40' },
-    { value: '60', label: '60' },
-    { value: '120', label: '120' },
+    // This core offers 20 to 60 FPS in five-frame steps.
+    ...['20', '25', '30', '35', '40', '45', '50', '55', '60'].map(value => ({ value, label: value })),
   ],
   perf_alerts: [
     { value: 'auto', label: 'Auto', matches: ['default', 'auto'] },
     { value: 'always', label: 'Always' },
     { value: 'off', label: 'Off' },
+  ],
+  fsr_version: [
+    { value: 'default', label: 'Auto' },
+    { value: '4', label: 'FSR 4' },
+    { value: '3.1', label: 'FSR 3.1' },
   ],
   upscaler: [
     { value: 'default', label: 'Auto' },
@@ -684,12 +727,10 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: 'default', label: '100%', matches: ['default', '100%'] },
     { value: '75%', label: '75%' },
     { value: '50%', label: '50%' },
-    { value: '25%', label: '25%' },
   ],
   upscaler_sharpener: [
     { value: 'default', label: 'RCAS', matches: ['default', 'rcas'] },
     { value: 'cas', label: 'CAS' },
-    { value: 'nis', label: 'NIS' },
   ],
   frame_generation: [
     { value: 'default', label: 'Off', matches: ['default', 'off'] },
