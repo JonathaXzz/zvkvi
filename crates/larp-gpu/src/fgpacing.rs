@@ -176,6 +176,27 @@ mod tests {
     }
 
     #[test]
+    fn a_120_fps_base_keeps_its_period_and_a_half_slot() {
+        // The frame-rate cap's 120 FPS (8,333 us): above the period's 8 ms
+        // floor, so it is tracked as it is, not clamped.
+        let tick = Duration::from_micros(8_333);
+        let t = Instant::now();
+        let mut c = Clock::default();
+        let mut gap = Duration::ZERO;
+        for i in 1..=64u32 {
+            let start = t + tick * i;
+            c.start(u64::from(i), start, tick);
+            assert!(c.wait(u64::from(i) - 1, start + ms(1)).unwrap() > Duration::ZERO);
+            gap = c.wait(u64::from(i), start + ms(2)).unwrap();
+            c.finish();
+        }
+        let period = c.period.unwrap();
+        assert!(period.abs_diff(tick) < Duration::from_micros(50), "{period:?}");
+        // Half a period after the fence, less the wake-up lead.
+        assert!(gap > Duration::from_micros(2_500) && gap < ms(3), "{gap:?}");
+    }
+
+    #[test]
     fn follows_large_sustained_rate_changes() {
         let mut c = Clock::default();
         let t = Instant::now();
