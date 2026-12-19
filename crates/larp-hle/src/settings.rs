@@ -18,17 +18,22 @@
 //! boundary before it makes the renderer's resources again
 //! (`larp_game::settings::When::Reset`).
 //!
+//! The same way, once the world draws, the HDR black level is given one
+//! step off for a frame and then back, so the title's HDR picture takes its
+//! HDR settings at a start where it would not (`hdr_step`).
+//!
 //! An option the title takes only at its start (the output size) is given
 //! at the launch by its environment variable and is in neither the file nor
 //! the menu (`larp_game::settings::Setting::at_launch`).
 
 mod file;
+mod held;
 mod menu;
 mod zh;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
@@ -96,6 +101,8 @@ impl Opt {
 
     fn text(&self, pick: Pick) -> String {
         match pick {
+            None if self.def.target == Target::FirstPersonFov => "Game default".to_owned(),
+            Some(i) if self.def.target == Target::FirstPersonFov => format!("{} deg", self.def.choices[i].text),
             Some(i) => self.def.choices[i].text.to_owned(),
             None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
             None => match self.title {
@@ -140,6 +147,36 @@ static SWAP_FACE_BUTTONS: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn swap_face_buttons() -> bool {
     SWAP_FACE_BUTTONS.load(Ordering::Relaxed)
+}
+
+// The menu writes only the choice; the weather thread (`apps/larp` `rain.rs`)
+// owns every change to the title's memory. 0 follows the launcher, 1 off, 2 on.
+static RAIN_FIX: AtomicU8 = AtomicU8::new(0);
+static RAIN_HOOK: AtomicBool = AtomicBool::new(false);
+
+/// The F10 override of the launcher's Rain fix: `None` follows
+/// `LARP_RAIN_FIX`, so the launcher's value never locks F10.
+pub fn rain_fix() -> Option<bool> {
+    match RAIN_FIX.load(Ordering::Relaxed) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+/// Called once at startup, after the weather update hook is in.
+pub fn set_rain_hook_available() {
+    RAIN_HOOK.store(true, Ordering::Relaxed);
+}
+
+// Whole degrees, with zero reserved for the game's own camera. The camera
+// reads this on its hot path.
+static FIRST_PERSON_FOV: AtomicU8 = AtomicU8::new(0);
+
+/// Horizontal first-person FOV at 16:9, or None to leave the game in control.
+pub fn first_person_fov() -> Option<f32> {
+    let degrees = FIRST_PERSON_FOV.load(Ordering::Relaxed);
+    (degrees != 0).then_some(f32::from(degrees))
 }
 
 /// A change waits for the manager's update: the one thing the update's
@@ -314,9 +351,26 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "1" | "cas" => Some(1.0),
             _ => None,
         },
+        // FSR 4 or FSR 3.1, by the version's number (`4`, `4.0`, `3.1`,
+        // `3.1.6`) or its name (`fsr4`, `fsr3.1`).
+        Target::FsrVersion => {
+            let t = text.trim().to_ascii_lowercase();
+            let t = t.strip_prefix("fsr").unwrap_or(&t).trim();
+            if t == "4" || t.starts_with("4.") {
+                Some(4.0)
+            } else if t == "3" || t.starts_with("3.") {
+                Some(3.1)
+            } else {
+                None
+            }
+        }
         // One of the option's own values, by its text.
         Target::Reflex | Target::AntiLag | Target::NeuralRenderingScale | Target::NeuralReuse => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         Target::FrameWarp => larp_gpu::framewarp::Mode::parse(&text).map(|m| f64::from(m as u8)),
+        Target::FrameWarpReach => larp_gpu::framewarp::parse_reach_env(&text).map(f64::from),
+        Target::HdrPaperWhite => larp_gpu::hdr::parse_paper_white(&text).map(f64::from),
+        // No variable of their own.
+        Target::FirstPersonFov | Target::StickSensitivity(_) | Target::StickCurve(_) => None,
         // The same, or the variable's numbers: 0 none, 1 or 2 one picture
         // to each frame, 3 two, 4 three.
         Target::FrameGeneration => match text.trim() {
@@ -336,7 +390,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::RayReconstruction | Target::NeuralRendering | Target::ScreenEffect(_) | Target::Hdr => {
+        Target::RayReconstruction | Target::NeuralRendering | Target::ScreenEffect(_) | Target::Hdr | Target::RainFix => {
             match text.trim().to_ascii_lowercase().as_str() {
                 "0" | "off" | "false" | "no" => Some(0.0),
                 "1" | "on" | "true" | "yes" => Some(1.0),
@@ -365,6 +419,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
 /// Gives the layer the value of one of its own options that takes effect
 /// while the title runs (`None`: its default); nothing for the others.
 fn ours(target: Target, value: Option<f64>) {
+    use crate::modules::gameinput::sticks;
     use larp_gpu::reflex::{self, Mode};
     match target {
         Target::AntiLag => larp_gpu::antilag::set(value != Some(0.0)),
@@ -376,6 +431,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::FrameWarp => larp_gpu::framewarp::set_mode(larp_gpu::framewarp::Mode::from_u8(
             value.unwrap_or(0.0) as u8,
         )),
+        Target::FrameWarpReach => larp_gpu::framewarp::set_reach(value.map(|v| v as f32)),
         Target::FrameGeneration => {
             larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
         }
@@ -383,6 +439,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
         Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.2)),
         Target::Sharpener => larp_gpu::sharpen::ask_mode(value.unwrap_or(0.0) as u32),
+        Target::FsrVersion => larp_gpu::fsr::ask_version(value.map(|v| if v >= 4.0 { 4 } else { 3 })),
         Target::RayReconstruction => larp_gpu::rr::ask(value.map(|v| v != 0.0)),
         Target::NeuralRendering => larp_gpu::nr::ask(value.is_some_and(|v| v != 0.0)),
         Target::NeuralRenderingScale => larp_gpu::nr::ask_scale(value.unwrap_or(1.0)),
@@ -390,7 +447,9 @@ fn ours(target: Target, value: Option<f64>) {
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::SwapFaceButtons => SWAP_FACE_BUTTONS.store(value == Some(1.0), Ordering::Relaxed),
+        Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
+        Target::FirstPersonFov => FIRST_PERSON_FOV.store(value.unwrap_or(0.0) as u8, Ordering::Relaxed),
         // Read once, at the first translation; the aim vignette by `apps/larp` through
         // [`screen_effect_kept`].
         Target::ScreenEffect(effect) => {
@@ -406,32 +465,58 @@ fn ours(target: Target, value: Option<f64>) {
         // Borderless fullscreen by default unless windowed is chosen.
         Target::DisplayMode => larp_gpu::ask_display_mode(value.is_none_or(|v| v >= 0.5)),
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
+        Target::HdrPaperWhite => larp_gpu::hdr::ask_paper_white(value.map(|v| v as f32)),
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
+        Target::StickSensitivity(stick) => sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
+        Target::StickCurve(stick) => sticks::set_quadratic(stick, value == Some(1.0)),
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
 }
 
 /// How one of the layer's own options stands, where it can say: a line
 /// for the menu, empty with nothing to say.
-fn ours_status(target: Target) -> String {
-    match target {
+fn ours_status(def: &Setting) -> String {
+    if matches!(def.key, "hdr_peak_brightness" | "hdr_black_level" | "hdr_brightness" | "hdr_paper_white") {
+        if !larp_gpu::hdr::hdr_active() {
+            return "No effect while HDR10 is inactive.".into();
+        }
+        if def.key == "hdr_peak_brightness"
+            && let Some([_, peak, _]) = larp_gpu::hdr::display_info()
+        {
+            return format!("HDR10 display peak used by the game is {peak:.0} nits.");
+        }
+    }
+    match def.target {
         Target::Reflex => larp_gpu::reflex::status(),
         Target::AntiLag => larp_gpu::antilag::status(),
-        Target::FrameWarp => larp_gpu::framewarp::status(),
+        Target::FrameWarp | Target::FrameWarpReach => larp_gpu::framewarp::status(),
         Target::FrameGeneration => larp_gpu::dlssfg::status(),
         Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
         Target::Sharpening | Target::Sharpener => larp_gpu::sharpen::status(),
+        Target::FsrVersion => larp_gpu::fsr::version_status(),
         Target::RayReconstruction => larp_gpu::rr::status(),
         Target::NeuralRendering | Target::NeuralRenderingScale | Target::NeuralReuse => larp_gpu::nr::status(),
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::DisplayMode => larp_gpu::display_mode_status(),
-        Target::Hdr => larp_gpu::hdr::status(),
+        Target::Hdr | Target::HdrPaperWhite => larp_gpu::hdr::status(),
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
+        Target::RainFix if !RAIN_HOOK.load(Ordering::Relaxed) => {
+            "Rain Fix unavailable. Requires the weather hook for build 1.0.2.1.".into()
+        }
+        Target::StickSensitivity(_) | Target::StickCurve(_) => {
+            if crate::mouselook::pad_screens_supported() {
+                String::new()
+            } else {
+                "Stick response inactive on this build. Your choices are saved.".into()
+            }
+        }
         Target::SwapFaceButtons
+        | Target::RainFix
         | Target::FirstPerson
+        | Target::FirstPersonFov
         | Target::ScreenEffect(_)
         | Target::DrawScale
         | Target::Field { .. }
@@ -444,6 +529,70 @@ fn save(path: &Path, text: &str) -> std::io::Result<()> {
     let new = path.with_extension("ini.new");
     std::fs::write(&new, text)?;
     std::fs::rename(&new, path)
+}
+
+/// Reads only the shader-affecting settings, without creating or changing files,
+/// menu state, or display/upscaler configuration. Missing files use gameplay's
+/// defaults and the same environment precedence; malformed files remain errors.
+/// Returns whether an existing settings file was read.
+pub fn prepare_shaders(path: Option<&std::path::Path>) -> std::io::Result<bool> {
+    let (text, found) = preparation_text(path)?;
+    let file = file::File::parse(&text);
+    let opts = read_options(&file, true, env).map_err(std::io::Error::other)?;
+    for o in opts {
+        if matches!(o.def.target, Target::ScreenEffect(_)) {
+            ours(o.def.target, o.written());
+        }
+    }
+    Ok(found)
+}
+
+fn preparation_text(path: Option<&std::path::Path>) -> std::io::Result<(String, bool)> {
+    match path.map(std::fs::read_to_string).transpose() {
+        Ok(Some(text)) => Ok((text, true)),
+        Ok(None) => Ok((file::default_text(), false)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((file::default_text(), false)),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_options(
+    file: &file::File,
+    strict: bool,
+    environment: impl Fn(&Setting) -> Option<(String, f64)>,
+) -> Result<Vec<Opt>, String> {
+    let mut opts: Vec<Opt> = SETTINGS.iter().map(|def| Opt {
+        def, wanted: None, running: None, queued: None, title: None, env: environment(def),
+    }).collect();
+    for line in file.strays() {
+        if strict {
+            return Err(format!("settings line {line}: not a `key = value` line"));
+        }
+        tracing::warn!("settings line {line}: not a `key = value` line, ignored");
+    }
+    for e in file.entries() {
+        let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
+            tracing::warn!("settings line {}: unknown key `{}`, ignored", e.line, e.key);
+            continue;
+        };
+        if o.def.at_launch() {
+            if !e.value.eq_ignore_ascii_case("default") {
+                tracing::warn!("settings line {}: {} is given at launch ({}), not in this file; ignored",
+                    e.line, e.key, o.def.env.unwrap_or_default());
+            }
+            continue;
+        }
+        match parse(o.def, e.value) {
+            Some(pick) => o.wanted = pick,
+            None if strict => return Err(format!("settings line {}: `{}` is not a value of {}", e.line, e.value, e.key)),
+            None => tracing::warn!("settings line {}: `{}` is not a value of {} ({}), ignored",
+                e.line, e.value, e.key, file::values(o.def)),
+        }
+    }
+    for o in &mut opts {
+        o.running = o.wanted;
+    }
+    Ok(opts)
 }
 
 /// Reads the settings file at `path`, writing it with its defaults first
@@ -477,60 +626,8 @@ pub fn load(path: PathBuf) {
         }
     };
     let file = file::File::parse(&text);
-    let mut opts: Vec<Opt> = SETTINGS
-        .iter()
-        .map(|def| Opt {
-            def,
-            wanted: None,
-            running: None,
-            queued: None,
-            title: None,
-            env: env(def),
-        })
-        .collect();
-    for line in file.strays() {
-        tracing::warn!(
-            "settings: {} line {line}: not a `key = value` line, ignored",
-            path.display()
-        );
-    }
-    for e in file.entries() {
-        let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
-            tracing::warn!(
-                "settings: {} line {}: unknown key `{}`, ignored",
-                path.display(),
-                e.line,
-                e.key
-            );
-            continue;
-        };
-        if o.def.at_launch() {
-            // Not read from the file; `default` there asks for nothing.
-            if !e.value.eq_ignore_ascii_case("default") {
-                tracing::warn!(
-                    "settings: {} line {}: {} is given at the launch ({}), not in this file; ignored",
-                    path.display(),
-                    e.line,
-                    e.key,
-                    o.def.env.unwrap_or_default()
-                );
-            }
-            continue;
-        }
-        match parse(o.def, e.value) {
-            Some(pick) => o.wanted = pick,
-            None => tracing::warn!(
-                "settings: {} line {}: `{}` is not a value of {} ({}), ignored",
-                path.display(),
-                e.line,
-                e.value,
-                e.key,
-                file::values(o.def)
-            ),
-        }
-    }
+    let mut opts = read_options(&file, false, env).expect("non-strict settings parsing");
     for o in &mut opts {
-        o.running = o.wanted;
         o.sync_fps_cap();
         ours(o.def.target, o.written());
     }
@@ -774,6 +871,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Upscaler
             | Target::Sharpening
             | Target::Sharpener
+            | Target::FsrVersion
             | Target::RayReconstruction
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
@@ -788,7 +886,13 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Hdr
             | Target::DrawScale
             | Target::CrowdDensity
-            | Target::TrafficDensity => None,
+            | Target::TrafficDensity
+            | Target::RainFix
+            | Target::FrameWarpReach
+            | Target::FirstPersonFov
+            | Target::HdrPaperWhite
+            | Target::StickSensitivity(_)
+            | Target::StickCurve(_) => None,
         }
     }
 }
@@ -815,6 +919,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Upscaler
             | Target::Sharpening
             | Target::Sharpener
+            | Target::FsrVersion
             | Target::RayReconstruction
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
@@ -829,7 +934,13 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Hdr
             | Target::DrawScale
             | Target::CrowdDensity
-            | Target::TrafficDensity => {}
+            | Target::TrafficDensity
+            | Target::RainFix
+            | Target::FrameWarpReach
+            | Target::FirstPersonFov
+            | Target::HdrPaperWhite
+            | Target::StickSensitivity(_)
+            | Target::StickCurve(_) => {}
         }
     }
 }
@@ -913,6 +1024,14 @@ pub unsafe fn applying(block: *mut u8) {
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
+        // Never remember the one-frame refresh as the title's default.
+        // A genuine change by the title still wins, including during the step.
+        let was = if o.def.key == "hdr_black_level" {
+            let step = HDR_STEP.load(Ordering::Acquire);
+            hdr_title_level(was, step, STEP_FROM.load(Ordering::Relaxed))
+        } else {
+            was
+        };
         // Our scaled blur in the block is not the title's own value.
         let ours_scaled = o.def.key == BLUR_SCALE_KEY
             && o.title.is_some()
@@ -927,11 +1046,22 @@ pub unsafe fn applying(block: *mut u8) {
                 {
                     o.title = Some(was);
                 }
+                // A retail value that breaks the picture is held (`held`).
+                if let Some(v) = held::value(o.def.key, None, o.title)
+                    && v != was
+                {
+                    // SAFETY: as above, and writable (the caller).
+                    unsafe { put(block, o.def.target, v) };
+                    if first {
+                        ours.push(format!("{} {} (held; the title's {})", o.def.key, o.number(v), o.number(was)));
+                    }
+                }
             }
             Some(v) => {
                 if first {
                     o.title = Some(was);
                 }
+                let v = held::value(o.def.key, Some(v), o.title).unwrap_or(v);
                 // SAFETY: as above, and writable (the caller).
                 unsafe { put(block, o.def.target, v) };
                 if first {
@@ -966,6 +1096,26 @@ pub unsafe fn applying(block: *mut u8) {
     }
     // SAFETY: the caller's block, writable.
     unsafe { ui_layout(block, first) };
+    if HDR_STEP.load(Ordering::Acquire) == STEP_GIVEN {
+        if let Some(at) = black_level_at() {
+            // SAFETY: the caller's block, writable; a field of the table.
+            let level = unsafe { read(block, at, Kind::U32) as u32 };
+            let from = STEP_FROM.load(Ordering::Relaxed);
+            if let Some(to) = keep_hdr_step(level, from) {
+                // The apply of our step: our own black level, if set, would undo it.
+                // SAFETY: the caller's block, writable; a field of the table.
+                unsafe { write(block, at, Kind::U32, f64::from(to)) };
+                HDR_STEP.store(STEP_BACK, Ordering::Release);
+            } else {
+                HDR_STEP.store(STEP_DONE, Ordering::Release);
+                println!(
+                    "settings       HDR refresh left the title's changed black level ({level}) alone"
+                );
+            }
+        } else {
+            HDR_STEP.store(STEP_DONE, Ordering::Release);
+        }
+    }
     if first {
         println!(
             "settings       the title's first settings apply: {}",
@@ -1162,6 +1312,10 @@ pub unsafe fn updating(manager: usize) {
 pub unsafe fn asking(manager: usize) {
     #[cfg(feature = "diagnostics")]
     count::asked();
+    if HDR_STEP.load(Ordering::Acquire) != STEP_DONE {
+        // SAFETY: the caller's.
+        unsafe { hdr_step(manager) };
+    }
     // Frame generation turned on, off or to another count: the blur follows.
     let blur_due = blur_divisor() != BLUR_DIVISOR_PUT.load(Ordering::Relaxed);
     if !QUEUED.load(Ordering::Acquire) && !blur_due {
@@ -1244,28 +1398,236 @@ pub unsafe fn asking(manager: usize) {
     if let Some(fps) = live_frame_rate {
         larp_gpu::frame::apply_live_fps(fps);
     }
-    // SAFETY: the manager's vtable and its set slot (the table); the set
-    // reads the copy (frame_settings_copy into its pending block) and does
-    // not keep it.
-    let changed = unsafe {
-        let vtable = *(manager as *const usize);
-        let set: extern "system" fn(usize, usize) -> u8 =
-            std::mem::transmute(*((vtable + m.set_slot) as *const usize));
-        set(manager, block as usize)
-    };
+    // SAFETY: the caller's manager and our aligned copy of its block.
+    let changed = unsafe { give(manager, m, block) };
     #[cfg(feature = "diagnostics")]
-    count::given(changed & 1 != 0);
+    count::given(changed);
     println!(
         "settings       given at once to the title's settings manager ({}): {}{}",
         thread(),
         given.join(", "),
-        if changed & 1 != 0 {
-            ""
-        } else {
-            "; it took no change"
-        }
+        if changed { "" } else { "; it took no change" }
     );
     drop(copy);
+}
+
+/// Give the manager a settings block. Its set method copies the block
+/// (frame_settings_copy into its pending block), does not keep it, and
+/// returns the change bit.
+///
+/// # Safety
+/// As [`asking`]. `m` must describe this manager and `block` must point to
+/// an aligned, readable copy of its current settings with our changes.
+unsafe fn give(manager: usize, m: &SettingsManager, block: *const u8) -> bool {
+    // SAFETY: the manager's vtable and its set slot (the table).
+    unsafe {
+        let vtable = *(manager as *const usize);
+        let set: extern "system" fn(usize, usize) -> u8 =
+            std::mem::transmute(*((vtable + m.set_slot) as *const usize));
+        set(manager, block as usize) & 1 != 0
+    }
+}
+
+/// Where the one-frame step of the title's HDR black level stands
+/// ([`hdr_step`]).
+static HDR_STEP: AtomicU8 = AtomicU8::new(STEP_WAITING);
+/// For the world to draw.
+const STEP_WAITING: u8 = 0;
+/// Given with the level one step off; [`applying`] keeps the step.
+const STEP_GIVEN: u8 = 1;
+/// Applied; the level goes back at the next frame.
+const STEP_BACK: u8 = 2;
+const STEP_DONE: u8 = 3;
+/// The black level the step went from.
+static STEP_FROM: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Debug, PartialEq, Eq)]
+enum PendingHdrStep {
+    Applied,
+    Restore(u32),
+    Changed(u32),
+    NotApplied(u32),
+}
+
+fn pending_hdr_step(step: u8, level: u32, from: u32) -> PendingHdrStep {
+    let to = stepped(from);
+    match (step, level) {
+        (STEP_GIVEN, level) if level == to => PendingHdrStep::Applied,
+        (STEP_GIVEN, level) if level == from => PendingHdrStep::NotApplied(level),
+        (STEP_GIVEN, level) => PendingHdrStep::Changed(level),
+        (STEP_BACK, level) if level == to => PendingHdrStep::Restore(from),
+        (STEP_BACK, level) => PendingHdrStep::Changed(level),
+        _ => PendingHdrStep::NotApplied(level),
+    }
+}
+
+fn keep_hdr_step(level: u32, from: u32) -> Option<u32> {
+    let to = stepped(from);
+    (level == from || level == to).then_some(to)
+}
+
+fn hdr_title_level(was: f64, step: u8, from: u32) -> f64 {
+    if matches!(step, STEP_GIVEN | STEP_BACK) && was == f64::from(stepped(from)) {
+        f64::from(from)
+    } else {
+        was
+    }
+}
+
+fn parse_hdr_refresh(value: &str) -> bool {
+    !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+}
+
+fn hdr_refresh_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let enabled = std::env::var("LARP_HDR_REFRESH").map_or(true, |v| parse_hdr_refresh(&v));
+        if !enabled {
+            println!("settings       startup HDR refresh disabled by LARP_HDR_REFRESH");
+        }
+        enabled
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum HdrStartup {
+    Unavailable,
+    Wait,
+    Ready,
+}
+
+fn hdr_startup(available: bool, active: bool) -> HdrStartup {
+    if !available {
+        HdrStartup::Unavailable
+    } else if !active {
+        HdrStartup::Wait
+    } else {
+        HdrStartup::Ready
+    }
+}
+
+/// Startup workaround for intermittent dim HDR. The display query is cached,
+/// but the title sometimes misses its first HDR settings apply. Replace this
+/// step once the renderer's initialization or listener ordering is understood.
+/// Setting unchanged values has no effect. After two seconds of world draws,
+/// change black level for one frame, then restore it even if HDR goes inactive.
+/// Only with HDR10 opted in and Windows HDR on; `LARP_HDR_REFRESH=0`
+/// disables the workaround for diagnosis.
+///
+/// # Safety
+/// As [`asking`].
+unsafe fn hdr_step(manager: usize) {
+    let step = HDR_STEP.load(Ordering::Acquire);
+    if step == STEP_DONE {
+        return;
+    }
+    if step == STEP_WAITING {
+        // display_info is cached for the run and includes the HDR opt-in.
+        // Swap-chain activity can change on resize or Alt+Enter.
+        let available = hdr_refresh_enabled() && larp_gpu::hdr::display_info().is_some();
+        match hdr_startup(available, larp_gpu::hdr::hdr_active()) {
+            HdrStartup::Unavailable => {
+                HDR_STEP.store(STEP_DONE, Ordering::Release);
+                return;
+            }
+            HdrStartup::Wait => return,
+            HdrStartup::Ready if !world_drawn() => return,
+            HdrStartup::Ready => {}
+        }
+    }
+    let Some(at) = black_level_at() else {
+        HDR_STEP.store(STEP_DONE, Ordering::Release);
+        return;
+    };
+    let Some(m) = state().as_ref().and_then(|s| s.manager) else {
+        return;
+    };
+    // SAFETY: the manager's flag bytes (the caller; offsets of the table).
+    let busy = unsafe {
+        ((manager + m.pending_flag_at) as *const u8).read() != 0
+            || ((manager + m.restart_flag_at) as *const u8).read() != 0
+    };
+    if busy {
+        return;
+    }
+    let mut copy = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+    let block = copy.as_mut_ptr().cast::<u8>();
+    // SAFETY: the manager's current block, BLOCK_SIZE bytes, as in `asking`.
+    unsafe {
+        std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE)
+    };
+    // SAFETY: our copy.
+    let level = unsafe { read(block, at, Kind::U32) } as u32;
+    let from = STEP_FROM.load(Ordering::Relaxed);
+    let to = if step == STEP_WAITING {
+        STEP_FROM.store(level, Ordering::Relaxed);
+        HDR_STEP.store(STEP_GIVEN, Ordering::Release);
+        stepped(level)
+    } else {
+        match pending_hdr_step(step, level, from) {
+            PendingHdrStep::Applied => {
+                // The apply hook did not run, but the title now holds our
+                // temporary value. Restore it on the next settings pass.
+                HDR_STEP.store(STEP_BACK, Ordering::Release);
+                println!(
+                    "settings       HDR refresh apply was observed; restoring on the next pass"
+                );
+                return;
+            }
+            PendingHdrStep::Restore(value) => {
+                HDR_STEP.store(STEP_DONE, Ordering::Release);
+                value
+            }
+            PendingHdrStep::Changed(value) => {
+                HDR_STEP.store(STEP_DONE, Ordering::Release);
+                println!(
+                    "settings       HDR refresh kept the title's changed black level ({value})"
+                );
+                return;
+            }
+            PendingHdrStep::NotApplied(value) => {
+                HDR_STEP.store(STEP_DONE, Ordering::Release);
+                println!("settings       HDR refresh was not applied; keeping black level {value}");
+                return;
+            }
+        }
+    };
+    // SAFETY: our copy.
+    unsafe { write(block, at, Kind::U32, f64::from(to)) };
+    // SAFETY: the caller's manager and our aligned copy of its block.
+    let changed = unsafe { give(manager, m, block) };
+    if !changed {
+        // Nothing pending, so no apply comes.
+        HDR_STEP.store(STEP_DONE, Ordering::Release);
+    }
+    println!(
+        "settings       the title's HDR picture: black level {level} -> {to} {}{}",
+        if step == STEP_WAITING {
+            "for a frame, so the picture takes its HDR settings"
+        } else {
+            "(back)"
+        },
+        if changed { "" } else { " (no change)" }
+    );
+    drop(copy);
+}
+
+/// The black level one step off, within 0 to 100.
+fn stepped(level: u32) -> u32 {
+    if level < 100 { level + 1 } else { level - 1 }
+}
+
+/// Where the title's settings block holds its HDR black level.
+fn black_level_at() -> Option<usize> {
+    SETTINGS.iter().find(|s| s.key == "hdr_black_level").and_then(|s| match s.target {
+        Target::Field { at, .. } => Some(at),
+        _ => None,
+    })
+}
+
+/// Whether the title has drawn its world for two seconds without a break.
+fn world_drawn() -> bool {
+    larp_gpu::world_drawn_for().is_some_and(|t| t >= std::time::Duration::from_secs(2))
 }
 
 /// The calling thread, for the log.
@@ -1290,6 +1652,40 @@ fn upscaler_when(live: bool, defer: bool) -> When {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_shader_settings_missing_file_uses_defaults_without_writing() {
+        let root = PathBuf::from("target").join(format!("offline-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("settings.ini");
+        let (text, found) = preparation_text(Some(&path)).unwrap();
+        assert!(!found);
+        assert!(!path.exists());
+        let file = file::File::parse(&text);
+        let opts = read_options(&file, true, |_| None).unwrap();
+        assert!(opts.iter().filter(|o| matches!(o.def.target, Target::ScreenEffect(_)))
+            .all(|o| o.written().is_none_or(|v| v >= 0.5)));
+        assert!(preparation_text(Some(&root)).is_err(), "non-files must not silently use defaults");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn offline_shader_settings_share_gameplay_file_and_environment_precedence() {
+        let file = file::File::parse("depth_of_field = off\nvignette = off\n");
+        let environment = |def: &Setting| {
+            (def.key == "depth_of_field").then(|| ("1".to_owned(), 1.0))
+        };
+        let offline = read_options(&file, true, environment).unwrap();
+        let gameplay = read_options(&file, false, environment).unwrap();
+        let effects = |opts: &[Opt]| opts.iter()
+            .filter(|o| matches!(o.def.target, Target::ScreenEffect(_)))
+            .map(|o| (o.def.key, o.written())).collect::<Vec<_>>();
+        assert_eq!(effects(&offline), effects(&gameplay));
+        assert_eq!(offline.iter().find(|o| o.def.key == "depth_of_field").unwrap().written(), Some(1.0));
+        assert_eq!(offline.iter().find(|o| o.def.key == "vignette").unwrap().written(), Some(0.0));
+        assert!(read_options(&file::File::parse("vignette = broken"), true, |_| None).is_err());
+        assert!(read_options(&file::File::parse("not settings"), true, |_| None).is_err());
+    }
 
     #[test]
     fn motion_blur_is_one_shown_picture_long_under_frame_generation() {
@@ -1416,12 +1812,135 @@ mod tests {
     }
 
     #[test]
+    fn hdr_refresh_waits_for_transient_hdr_off() {
+        assert_eq!(hdr_startup(false, false), HdrStartup::Unavailable);
+        assert_eq!(hdr_startup(true, false), HdrStartup::Wait);
+        assert_eq!(hdr_startup(true, true), HdrStartup::Ready);
+    }
+
+    #[test]
+    fn hdr_refresh_is_enabled_unless_explicitly_disabled() {
+        for value in ["0", " off ", "FaLsE", "NO"] {
+            assert!(!parse_hdr_refresh(value), "{value:?}");
+        }
+        for value in ["", "1", "on", "true", "yes", "invalid"] {
+            assert!(parse_hdr_refresh(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn hdr_refresh_does_not_replace_the_title_default() {
+        for step in [STEP_GIVEN, STEP_BACK] {
+            assert_eq!(hdr_title_level(51.0, step, 50), 50.0);
+            assert_eq!(hdr_title_level(99.0, step, 100), 100.0);
+            assert_eq!(hdr_title_level(55.0, step, 50), 55.0);
+        }
+        assert_eq!(hdr_title_level(51.0, STEP_DONE, 50), 51.0);
+    }
+
+    #[test]
+    fn hdr_refresh_preserves_changes_and_recovers_when_apply_is_missing() {
+        assert_eq!(keep_hdr_step(50, 50), Some(51));
+        assert_eq!(keep_hdr_step(51, 50), Some(51));
+        assert_eq!(keep_hdr_step(55, 50), None);
+        assert_eq!(keep_hdr_step(100, 100), Some(99));
+        assert_eq!(pending_hdr_step(STEP_GIVEN, 50, 50), PendingHdrStep::NotApplied(50));
+        assert_eq!(pending_hdr_step(STEP_GIVEN, 51, 50), PendingHdrStep::Applied);
+        assert_eq!(pending_hdr_step(STEP_GIVEN, 55, 50), PendingHdrStep::Changed(55));
+        assert_eq!(pending_hdr_step(STEP_BACK, 51, 50), PendingHdrStep::Restore(50));
+        assert_eq!(pending_hdr_step(STEP_BACK, 55, 50), PendingHdrStep::Changed(55));
+        assert_eq!(pending_hdr_step(STEP_BACK, 99, 100), PendingHdrStep::Restore(100));
+        assert_eq!(black_level_at(), Some(0x488));
+    }
+
+    #[test]
+    fn hdr_paper_white_setting_reaches_the_hud_at_once() {
+        let def = SETTINGS.iter().find(|d| d.target == Target::HdrPaperWhite).unwrap();
+        assert!(file::default_text().contains("hdr_paper_white = default\n"));
+        assert_eq!(parse(def, "190"), None);
+        // A variable of the host's own would win over the setting.
+        larp_gpu::hdr::ask_paper_white(None);
+        if larp_gpu::hdr::paper_white() != 150.0 {
+            return;
+        }
+        for (text, nits) in [("203", 203.0), ("80", 80.0), ("default", 150.0)] {
+            let pick = parse(def, text).unwrap();
+            ours(def.target, pick.map(|i| def.choices[i].value));
+            assert_eq!(larp_gpu::hdr::paper_white(), nits, "{text}");
+        }
+    }
+
+    #[test]
+    fn hdr_picture_settings_say_they_wait_for_hdr10() {
+        if larp_gpu::hdr::hdr_active() {
+            return;
+        }
+        for key in ["hdr_peak_brightness", "hdr_black_level", "hdr_brightness", "hdr_paper_white"] {
+            let def = SETTINGS.iter().find(|d| d.key == key).unwrap();
+            assert_eq!(ours_status(def), "No effect while HDR10 is inactive.", "{key}");
+            assert!(file::default_text().contains(&format!("{key} = default\n")), "{key}");
+        }
+    }
+
+    #[test]
+    fn first_person_fov_has_a_native_default_and_whole_degree_choices() {
+        let def = SETTINGS.iter().find(|s| s.key == "first_person_fov").unwrap();
+        assert_eq!(def.target, Target::FirstPersonFov);
+        assert!(!def.target.in_block());
+        assert_eq!(def.when, When::Now);
+        assert_eq!(parse(def, "default"), Some(None));
+        assert!(file::default_text().contains("first_person_fov = default\n"));
+        assert_eq!(file::values(def), "default, 70 to 120");
+        for (i, value) in (70..=120).enumerate() {
+            assert_eq!(parse(def, &value.to_string()), Some(Some(i)));
+            assert_eq!(def.choices[i].value, f64::from(value));
+        }
+        assert_eq!(parse(def, "90.0"), parse(def, "90"));
+        for invalid in ["", "0", "69", "121", "90.5", "NaN", "inf"] {
+            assert_eq!(parse(def, invalid), None);
+        }
+    }
+
+    #[test]
+    fn first_person_fov_reaches_the_camera_and_reads_in_degrees() {
+        let def = SETTINGS.iter().find(|s| s.key == "first_person_fov").unwrap();
+        let i = parse(def, "91").unwrap().unwrap();
+        ours(def.target, Some(def.choices[i].value));
+        assert_eq!(first_person_fov(), Some(91.0));
+        ours(def.target, None);
+        assert_eq!(first_person_fov(), None);
+        let opt = Opt { def, wanted: None, running: None, queued: None, title: None, env: None };
+        assert_eq!(opt.text(None), "Game default");
+        assert_eq!(opt.text(Some(i)), "91 deg");
+    }
+
+    #[test]
+    fn frame_warp_reach_is_kept_in_the_file_and_given_to_the_warp() {
+        let def = SETTINGS.iter().find(|d| d.target == Target::FrameWarpReach).unwrap();
+        assert!(!file::default_text().contains("frame_warp_reach"));
+        assert_eq!(parse(def, "3.0"), Some(Some(4)));
+        assert_eq!(parse(def, "default"), Some(None));
+        assert_eq!(parse(def, "2.0"), None);
+    }
+
+    #[test]
+    fn stick_responses_default_to_the_plain_stick() {
+        for key in ["left_stick_sensitivity", "left_stick_curve", "right_stick_sensitivity", "right_stick_curve"] {
+            let def = SETTINGS.iter().find(|d| d.key == key).unwrap();
+            assert!(file::default_text().contains(&format!("{key} = default\n")), "{key}");
+            assert_eq!(parse(def, "default"), Some(None), "{key}");
+            assert_eq!(env(def), None, "{key}");
+        }
+    }
+
+    #[test]
     fn neural_rendering_goes_to_the_layer_and_back_off() {
         ours(Target::NeuralRendering, Some(1.0));
         assert!(larp_gpu::nr::asked());
         ours(Target::NeuralRendering, None);
         assert!(!larp_gpu::nr::asked());
-        assert_eq!(ours_status(Target::NeuralRendering), "");
+        let def = SETTINGS.iter().find(|d| d.target == Target::NeuralRendering).unwrap();
+        assert_eq!(ours_status(def), "");
     }
 
     #[test]

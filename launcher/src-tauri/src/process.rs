@@ -211,14 +211,14 @@ pub fn runtime_dir(exe: &Path) -> Result<PathBuf> {
 
 /// Whether Intel's XeSS frame generation is the generator for this launch:
 /// asked for by name, or the generator left on Auto where there is no DLSS
-/// frame generation (no Streamline) and Intel's frame generation and latency
-/// libraries are in `xess_dir`. FSR's frame generation trails the shadow and
+/// frame generation (no Streamline, or not an NVIDIA card) and Intel's frame
+/// generation and latency libraries are in `xess_dir`. FSR's frame generation trails the shadow and
 /// rear of a driven vehicle where XeSS's does not.
-fn xess_generates(generator: Option<&str>, streamline: bool, xess_dir: &Path) -> bool {
+fn xess_generates(generator: Option<&str>, dlss_can_generate: bool, xess_dir: &Path) -> bool {
     match generator {
         Some("xess") => true,
         None | Some("default") | Some("") => {
-            !streamline && xess_dir.join("libxess_fg.dll").is_file() && xess_dir.join("libxell.dll").is_file()
+            !dlss_can_generate && xess_dir.join("libxess_fg.dll").is_file() && xess_dir.join("libxell.dll").is_file()
         }
         _ => false,
     }
@@ -431,10 +431,6 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if let Some(workers) = config.launch.pipeline_workers {
         child.env("LARP_PIPELINE_WORKERS", workers.to_string());
     }
-    if kind == Kind::Shaders {
-        return Ok(child);
-    }
-
     // A bindings.ini path kept in the config whose file is gone (a fresh install over the same
     // folder, or the file deleted) gets the default bindings written back, or else the
     // automatic location below, rather than refusing to start (#66). A path that names an
@@ -446,7 +442,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             .bindings
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("ini"));
-        if is_ini && !paths.bindings.exists() {
+        if is_ini && !paths.bindings.exists() && kind == Kind::Play {
             match crate::bindings::save(&paths.bindings, crate::bindings::Bindings::default()) {
                 Ok(_) => eprintln!(
                     "bindings.ini was missing at {}: wrote the default bindings there",
@@ -461,12 +457,23 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         if paths.bindings.exists() {
             config::validate_path("bindings", &paths.bindings)?;
             Some(paths.bindings.clone())
+        } else if is_ini && kind == Kind::Shaders {
+            Some(paths.bindings.clone())
         } else {
             None
         }
     };
-    let data = config::data_dir(&paths.data_dir)?;
-    child.env("LARP_DATA_DIR", data);
+    // Preparing shaders only reads the saved settings: an unusable data folder
+    // must not stop it (it then prepares without them), though it stops Play.
+    match config::data_dir(&paths.data_dir) {
+        Ok(data) => {
+            child.env("LARP_DATA_DIR", data);
+        }
+        Err(error) if kind == Kind::Shaders => {
+            eprintln!("data folder unavailable, preparing without saved settings: {error:#}");
+        }
+        Err(error) => return Err(error),
+    }
     let dlss_dir = resolve_runtime_dir(root, &paths.game_dir, "dlss", "nvngx_dlss.dll")
         .unwrap_or_else(|| root.join("dlss"));
     let fsr_dir = resolve_runtime_dir(
@@ -492,7 +499,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         Some(configured)
     } else {
         let candidate = paths.game_dir.join("bindings.ini");
-        if candidate.is_file() {
+        if candidate.is_file() || kind == Kind::Shaders {
             Some(candidate)
         } else if crate::bindings::save(&candidate, crate::bindings::Bindings::default()).is_ok() {
             Some(candidate)
@@ -519,9 +526,14 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
 
     let launch = &config.launch;
     let saved_settings = crate::settings::load(&paths.data_dir).unwrap_or_default();
+    // Auto: XeSS where its files are and DLSS frame generation cannot run (no Streamline, or not an
+    // NVIDIA card), as `larp_gpu::dlssfg` picks it.
+    let hardware = crate::hardware::detect();
+    let nvidia = hardware.vendor_id == Some(0x10de)
+        || hardware.gpu.as_deref().is_some_and(|gpu| gpu.to_ascii_lowercase().contains("nvidia"));
     let xess_fg_mult = if xess_generates(
         saved_settings.get("frame_generator").map(String::as_str),
-        streamline_dir.is_some(),
+        streamline_dir.is_some() && nvidia,
         &xess_dir,
     ) {
         match saved_settings.get("frame_generation").map(String::as_str) {
@@ -536,15 +548,25 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if let Some(mult) = xess_fg_mult {
         child.env("LARP_XESS_FG", mult);
     } else if let Some(mfg) =
-        resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?
+        match resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some()) {
+            Ok(mfg) => mfg,
+            // A stale unlocker path stops Play, not shader preparation.
+            Err(error) if kind == Kind::Shaders => {
+                eprintln!("MFG unlocker ignored while preparing shaders: {error:#}");
+                None
+            }
+            Err(error) => return Err(error),
+        }
     {
         child.env("LARP_MFG_UNLOCKER", mfg);
         // VODKA already configures the unlocker: keep its first-launch menu closed.
-        let ini = root.join(MFG_UI_INI);
-        let text = fs::read_to_string(&ini).unwrap_or_default();
-        if let Some(seen) = mfg_menu_marked_seen(&text) {
-            if let Err(error) = fs::write(&ini, seen) {
-                eprintln!("could not write {}: {error}", ini.display());
+        if kind == Kind::Play {
+            let ini = root.join(MFG_UI_INI);
+            let text = fs::read_to_string(&ini).unwrap_or_default();
+            if let Some(seen) = mfg_menu_marked_seen(&text) {
+                if let Err(error) = fs::write(&ini, seen) {
+                    eprintln!("could not write {}: {error}", ini.display());
+                }
             }
         }
     }
@@ -646,6 +668,23 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         }
     }
 
+    if launch.skip_intro {
+        child.env("LARP_SKIP_INTRO", "1");
+    }
+    // RX 9000 (RDNA 4): the memory tuning on by default (`hardware::RDNA4_MEMORY_ENV`).
+    // A value in the player's own environment is left as it is, and the
+    // custom environment variables below come after, so either wins.
+    if crate::hardware::detect().rdna4 {
+        for (key, value) in rdna4_defaults(|key| std::env::var_os(key).is_some()) {
+            child.env(key, value);
+        }
+    }
+    for (key, value) in &launch.custom_env {
+        child.env(key, value);
+    }
+    if kind == Kind::Shaders {
+        return Ok(child);
+    }
     child
         .arg("run")
         .arg(config::title_exe(&paths.game_dir).with_context(|| {
@@ -665,19 +704,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if launch.skip_intro {
         // -skipToIIS passes the startup logos; LARP_SKIP_INTRO also skips the
         // intro movie (MiniXS's Bink skipper, GPL-3.0).
-        child.env("LARP_SKIP_INTRO", "1");
         child.arg("-skipToIIS");
-    }
-    // RX 9000 (RDNA 4): the memory tuning on by default (`hardware::RDNA4_MEMORY_ENV`).
-    // A value in the player's own environment is left as it is, and the
-    // custom environment variables below come after, so either wins.
-    if crate::hardware::detect().rdna4 {
-        for (key, value) in rdna4_defaults(|key| std::env::var_os(key).is_some()) {
-            child.env(key, value);
-        }
-    }
-    for (key, value) in &launch.custom_env {
-        child.env(key, value);
     }
     Ok(child)
 }
@@ -710,6 +737,28 @@ fn progress(text: &str) -> Option<(u64, u64)> {
     None
 }
 
+fn pipeline_unavailable(text: &str) -> Option<String> {
+    let reason = text.trim().strip_prefix("PIPELINE_UNAVAILABLE ")?;
+    Some(match reason {
+        "missing-list" => "no recorded pipeline list is available".into(),
+        "missing-settings" => "game settings are not available".into(),
+        "missing-containers" => "some recorded pipelines refer to missing shader containers".into(),
+        "process-specific-samplers" => "some pipeline samplers cannot be reused between launches".into(),
+        "no-eligible-pipelines" => "no recorded pipelines were eligible for preparation".into(),
+        _ => format!("recorded pipeline preparation is unavailable ({reason})"),
+    })
+}
+
+fn pipeline_complete(text: &str) -> bool {
+    let Some(count) = text.trim().strip_prefix("PIPELINE_COMPLETE ") else {
+        return false;
+    };
+    let Some((done, total)) = count.split_once('/') else {
+        return false;
+    };
+    matches!((done.parse::<u64>(), total.parse::<u64>()), (Ok(done), Ok(total)) if total > 0 && done == total)
+}
+
 fn read_lines(stream: impl Read, source: &'static str, output: mpsc::Sender<Line>) {
     let mut reader = BufReader::new(stream);
     let mut bytes = Vec::new();
@@ -740,6 +789,8 @@ struct RunReport {
     exit: ExitStatus,
     unknown_prepare: bool,
     compatibility_mode: bool,
+    pipeline_unavailable: Option<String>,
+    pipeline_complete: bool,
     /// The first Rust panic VODKA printed (`panicked at <file>:<line>`), if any.
     panic: Option<String>,
     /// VODKA's own crash report lines (`larp: unhandled exception …` and the
@@ -977,10 +1028,16 @@ impl Runner {
                 }
             } else {
                 match result {
-                    Ok(report) if report.exit.success() && report.compatibility_mode => {
-                        "Shader translation finished in compatibility mode".into()
-                    }
-                    Ok(report) if report.exit.success() => format!("{} finished", kind.label()),
+                    Ok(report) if report.exit.success() => match report.pipeline_unavailable {
+                        Some(reason) => format!("Shaders prepared; pipelines not prepared: {reason}. Run Prepare Shaders again when this is resolved."),
+                        None if report.compatibility_mode => {
+                            "Shader translation finished in compatibility mode".into()
+                        }
+                        None if kind == Kind::Shaders && !report.pipeline_complete => {
+                            "Shaders prepared; recorded pipeline preparation was not confirmed".into()
+                        }
+                        None => format!("{} finished", kind.label()),
+                    },
                     Ok(report) if kind == Kind::Profile && report.exit.code() == Some(3) => {
                         "NVIDIA shader profile needs no changes".into()
                     }
@@ -1116,7 +1173,15 @@ impl Runner {
         output.status.total = None;
         ensure!(!self.active.lock().unwrap().cancelled, "Operation canceled");
         match report {
-            Ok(report) if report.exit.success() => output.note("First start: shaders prepared"),
+            Ok(report) if report.exit.success() => {
+                if let Some(reason) = &report.pipeline_unavailable {
+                    output.note(format!("First start: shaders prepared; pipelines not prepared: {reason}. Run Prepare Shaders again when this is resolved."));
+                } else if !report.pipeline_complete {
+                    output.note("First start: shaders prepared; recorded pipeline preparation was not confirmed");
+                } else {
+                    output.note("First start: shaders prepared");
+                }
+            }
             Ok(_) => output.note("First start: shader preparation failed; the game compiles its pipelines itself"),
             Err(error) => output.note(format!(
                 "First start: shader preparation failed ({error:#}); the game compiles its pipelines itself"
@@ -1151,6 +1216,8 @@ impl Runner {
         thread::spawn(move || read_lines(stdout, "stdout", send));
         thread::spawn(move || read_lines(stderr, "stderr", error_send));
         let mut unknown_prepare = false;
+        let mut unavailable: Option<String> = None;
+        let mut pipelines_complete = false;
         let mut panic: Option<String> = None;
         let mut fault: Vec<String> = Vec::new();
         let mut exit = None;
@@ -1191,6 +1258,19 @@ impl Runner {
                         || lower.contains("unknown command")
                         || lower.contains("unexpected argument")
                         || lower.contains("unknown subcommand"));
+                if output.status.kind == Kind::Shaders
+                    && let Some(reason) = pipeline_unavailable(&line.text)
+                {
+                    if let Some(existing) = &mut unavailable {
+                        existing.push_str("; ");
+                        existing.push_str(&reason);
+                    } else {
+                        unavailable = Some(reason);
+                    }
+                }
+                if output.status.kind == Kind::Shaders && pipeline_complete(&line.text) {
+                    pipelines_complete = true;
+                }
                 if output.status.kind == Kind::Shaders {
                     if let Some((done, total)) = progress(&line.text) {
                         output.status.done = Some(done);
@@ -1232,6 +1312,8 @@ impl Runner {
             exit: exit.unwrap(),
             unknown_prepare,
             compatibility_mode: false,
+            pipeline_unavailable: unavailable,
+            pipeline_complete: pipelines_complete,
             panic,
             fault,
         })
@@ -1486,7 +1568,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auto_generator_is_xess_where_its_files_are_and_streamline_is_not() {
+    fn auto_generator_is_xess_where_its_files_are_and_dlss_cannot_generate() {
         let dir = std::env::temp_dir().join(format!("larp-xess-auto-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -1496,7 +1578,7 @@ mod tests {
         fs::write(dir.join("libxell.dll"), b"").unwrap();
         assert!(xess_generates(None, false, &dir));
         assert!(xess_generates(Some("default"), false, &dir));
-        assert!(!xess_generates(None, true, &dir), "Streamline there: DLSS");
+        assert!(!xess_generates(None, true, &dir), "DLSS frame generation can run: DLSS");
         assert!(!xess_generates(Some("fsr"), false, &dir));
         assert!(!xess_generates(Some("dlss"), false, &dir));
         let _ = fs::remove_dir_all(&dir);
@@ -1641,6 +1723,26 @@ mod tests {
         );
         assert_eq!(progress("PROGRESS 0/0"), None);
         assert_eq!(progress("containers   10 (1 duplicates skipped)"), None);
+    }
+
+    #[test]
+    fn unavailable_pipeline_replay_is_reported() {
+        assert_eq!(
+            pipeline_unavailable("PIPELINE_UNAVAILABLE missing-list").as_deref(),
+            Some("no recorded pipeline list is available")
+        );
+        assert_eq!(
+            pipeline_unavailable("PIPELINE_UNAVAILABLE missing-settings").as_deref(),
+            Some("game settings are not available")
+        );
+        assert_eq!(
+            pipeline_unavailable("PIPELINE_UNAVAILABLE missing-containers").as_deref(),
+            Some("some recorded pipelines refer to missing shader containers")
+        );
+        assert_eq!(pipeline_unavailable("PIPELINE_COMPLETE 2/2"), None);
+        assert!(pipeline_complete("PIPELINE_COMPLETE 2/2"));
+        assert!(!pipeline_complete("PIPELINE_COMPLETE 1/2"));
+        assert!(!pipeline_complete("PIPELINE_COMPLETE 0/0"));
     }
 
     #[test]
@@ -1916,6 +2018,44 @@ mod tests {
             .collect();
         assert_eq!(envs.get("LARP_D3D12_DRED").map(String::as_str), Some("1"));
         assert_eq!(envs.get("LARP_PERF_OVERLAY").map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn shader_preparation_uses_game_pipeline_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("bin");
+        let game = dir.path().join("game");
+        fs::create_dir_all(root.join("shader-replace")).unwrap();
+        fs::create_dir_all(&game).unwrap();
+        let exe = root.join("vodka.exe");
+        fs::write(&exe, b"").unwrap();
+        config::write_test_title(&game, b"");
+
+        let mut config = Config::initial(dir.path());
+        config.paths.game_dir = game;
+        config.paths.larp_exe = exe;
+        config.launch.pipeline_workers = Some(3);
+        config.launch.lazy_pipelines = true;
+        config.launch.custom_env.insert("LARP_DEPTH_OF_FIELD".into(), "0".into());
+
+        let prepare = prepare_command(&config, &root, Kind::Shaders).unwrap();
+        assert!(!config.paths.game_dir.join("bindings.ini").exists());
+        let play = prepare_command(&config, &root, Kind::Play).unwrap();
+        let envs = |command: &Command| {
+            command
+                .get_envs()
+                .filter_map(|(key, value)| Some((key.to_os_string(), value?.to_os_string())))
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let play = envs(&play);
+        let prepare = envs(&prepare);
+        assert_eq!(prepare, play, "preparation and gameplay environments differ");
+
+        config.paths.bindings = dir.path().join("custom-bindings.ini");
+        let prepare = prepare_command(&config, &root, Kind::Shaders).unwrap();
+        assert!(!config.paths.bindings.exists());
+        let play = prepare_command(&config, &root, Kind::Play).unwrap();
+        assert_eq!(envs(&prepare), envs(&play), "custom bindings environments differ");
     }
 
     #[test]

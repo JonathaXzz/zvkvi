@@ -65,3 +65,16 @@ jobs:
       # pointers (FFI) are safe functions by design. New code of ours is kept clippy-clean.
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D clippy::correctness -A clippy::not_unsafe_ptr_arg_deref
+
+  rust-tests:
+    name: Rust tests
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # Beside clippy, not after it: the two build different things. Tests that need a
+      # real graphics card or the game's files are marked #[ignore] and stay out.
+      - name: Tests
+        run: cargo test --workspace --locked --no-fail-fast

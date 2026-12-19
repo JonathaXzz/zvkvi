@@ -7,7 +7,7 @@
 
 让 [VODKA](https://github.com/skuza-oss/vodka) 能在 **AMD Radeon 显卡**上运行的分支。VODKA 是 skuza 基于 `larp`（Xbox Series 兼容层）做的高性能分支，只支持 NVIDIA：在 AMD 显卡上编译着色器时会崩溃。本分支修复了这个问题。它用**你自己的游戏副本**，在 Windows PC 上运行这款游戏的 Xbox Series 版本。
 
-> **本仓库不包含任何游戏文件、游戏代码、游戏素材、存档、缓存或专有 SDK 文件。** 你需要自己的游戏副本。本项目与游戏的开发商和发行商无关，也与 VODKA 的作者无关。
+> **本仓库不包含任何游戏文件、游戏素材、存档、缓存或专有 SDK 文件。** `shaders/replace` 里有 12 个来自 VODKA 的替换着色器（也编进了 `vodka.exe`），它们由游戏自身着色器的翻译结果改写而来。你需要自己的游戏副本。本项目与游戏的开发商和发行商无关，也与 VODKA 的作者无关。
 
 ## 当前状态
 
@@ -30,7 +30,7 @@
 
    游戏文件夹就是包含 `MicrosoftGame.config` 及其所指 exe 的那个文件夹。路径会被记住，以后只需运行 `.\play.ps1`。
 4. **第一次启动**
-   - 脚本会从 [VODKA 自己的 v0.6.1 发布](https://github.com/skuza-oss/vodka/releases/tag/v0.6.1) 下载 VODKA 的替换着色器，并从微软和 AMD 官方下载 Direct3D 12 运行时和 AMD FidelityFX（`get-runtimes.ps1`，每个文件都会核对固定的 SHA-256；启动器的“运行库”页面也一样）。本仓库和它的发布包里不含任何着色器。
+   - 脚本会从 [VODKA 自己的 v0.6.1 发布](https://github.com/skuza-oss/vodka/releases/tag/v0.6.1) 下载 VODKA 的替换着色器，并从微软和 AMD 官方下载 Direct3D 12 运行时和 AMD FidelityFX（`get-runtimes.ps1`，每个文件都会核对固定的 SHA-256；启动器的“运行库”页面也一样）。本仓库和它的发布包里不含着色器包：只有其中 12 个带 RDNA 4 修复的着色器编进了 `vodka.exe`，在 AMD 显卡上代替下载的版本（`LARP_GUARDED_SHADERS=0` 可关闭）。
    - 然后游戏窗口打开，在开始界面编译着色器和管线。在 Ryzen 7 9800X3D 上大约 10 分钟，最长可能 25 分钟。在开始界面按 A（或回车）；编译完成后游戏会继续。
    - 如果第一次启动时游戏自己关闭了，再运行一次 `play.ps1`。已经编译好的内容会保留，之后启动不到一分钟。
 
@@ -47,6 +47,12 @@
 游戏版本 1.0.2.1 的相机菜单也有第一人称提示，支持手柄和键盘。启动前设置环境变量 `LARP_NO_FIRST_PERSON_PROMPT=1` 可关闭原生提示及其钩子，仍可使用 **F7** 和 **F10** 菜单切换第一人称视角。
 
 **遇到问题**：请到 [Issues](https://github.com/VGLALALA/vodka-rdna/issues) 反馈，附上显卡型号、驱动版本和该 `data` 文件夹里游戏目录下的 `crashes.log`。
+
+**也可以先让你自己的 AI 来处理。** 发布包里的 `vodka-rdna-fix` 文件夹是给 AI 助手用的 skill：它会把每次尝试的日志单独收集起来，先排查常见原因，再从游戏约 400 个 `LARP_*` 开关（大部分不在任何菜单里）中找相关的，在启动器里一次改一个来测试。修不好的，它会帮你写好 issue 并打包日志给我们。
+
+- Claude Code、Codex 等能运行命令的 AI：把这个文件夹复制到 skills 目录（Claude Code 是 `%USERPROFILE%\.claude\skills\vodka-rdna-fix`），或者直接告诉它"读 `<发布包文件夹>\vodka-rdna-fix\SKILL.md` 并照做"，再描述问题。
+- 聊天类 AI：上传 `SKILL.md` 和 `switches.md`，描述问题，然后在 PowerShell 里运行它给你的命令。
+- 详细步骤，以及不用 AI 时要发哪些日志：`vodka-rdna-fix\HOW-TO-USE.zh-CN.md`。
 
 ### 手动 FSR 2× 帧生成的自适应帧调度（实验性）
 

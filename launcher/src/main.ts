@@ -201,6 +201,7 @@ let modsDragOver = false
 let telemetry: LiveTelemetry = { startedAt: null, fps: null, frameMs: null }
 let shaderStats: ShaderStats = { translated: null, total: null, cached: null, pipelines: null }
 let shaderPipelineSum = 0
+let pipelineProgress: { done: number; total: number } | null = null
 
 /* ============================================================================
  * Utilities
@@ -670,6 +671,9 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (key === 'upscaler_mode' || key === 'upscaler_sharpening') {
     if (up === 'off') return { disabled: true, offHint: 'Only when Upscaler is enabled.' }
   }
+  if (key === 'fsr_version' && up !== 'fsr' && !(up === 'default' && !isNvidiaGpu())) {
+    return { disabled: true, offHint: 'Only when Upscaler is set to FSR.' }
+  }
   if (key === 'dlssPreset' || key === 'ray_reconstruction' || key === 'dlssInt8') {
     if (up === 'off' || up === 'fsr' || up === 'xess') {
       return { disabled: true, offHint: 'Only when Upscaler is set to DLSS or Auto.' }
@@ -939,6 +943,7 @@ function resetLiveMetrics(kind: ProcessKind): void {
   if (kind === 'shaders') {
     shaderStats = { translated: null, total: null, cached: null, pipelines: null }
     shaderPipelineSum = 0
+    pipelineProgress = null
   }
 }
 
@@ -960,7 +965,12 @@ function ingestLogMetrics(line: LogLine): void {
 
   if (process?.active && process.kind === 'shaders') {
     let changed = false
-    const prog = text.match(/PROGRESS\s+(\d+)\/(\d+)/i)
+    const pipeline = text.match(/^PIPELINE_PROGRESS\s+(\d+)\/(\d+)/i)
+    if (pipeline) {
+      pipelineProgress = { done: Number.parseInt(pipeline[1], 10), total: Number.parseInt(pipeline[2], 10) }
+      changed = true
+    }
+    const prog = text.match(/^PROGRESS\s+(\d+)\/(\d+)/i)
     if (prog) {
       shaderStats.translated = Number.parseInt(prog[1], 10)
       shaderStats.total = Number.parseInt(prog[2], 10)
@@ -1380,14 +1390,21 @@ function updateShaderDrawer(): void {
   const cElapsed = el('shader-c-elapsed')
   const cancelBtn = el<HTMLButtonElement>('shader-cancel')
 
-  const done = process.done ?? shaderStats.translated
-  const total = process.total ?? shaderStats.total
+  const shaderDone = process.done ?? shaderStats.translated
+  const shaderTotal = process.total ?? shaderStats.total
+  const activePipeline = pipelineProgress != null && pipelineProgress.total > 0 &&
+    shaderDone != null && shaderTotal != null && shaderDone >= shaderTotal ? pipelineProgress : null
+  const done = activePipeline?.done ?? shaderDone
+  const total = activePipeline?.total ?? shaderTotal
   const hasDeterminate = done != null && total != null && total > 0
   const pct = hasDeterminate ? Math.min(100, Math.round((Math.min(done, total) / total) * 100)) : null
 
   if (msgEl) {
     if (hasDeterminate) {
-      msgEl.textContent = `Translating shaders · ${done.toLocaleString()} / ${total.toLocaleString()}`
+      const label = activePipeline
+        ? done >= total ? t('Finalizing pipeline cache') : t('Preparing pipelines')
+        : t('Translating shaders')
+      msgEl.textContent = `${label} · ${done.toLocaleString()} / ${total.toLocaleString()}`
     } else if (!process.message || /^preparing shaders$/i.test(process.message.trim()) || /^starting/i.test(process.message.trim())) {
       msgEl.textContent = 'Scanning game shader archives (~1–2 min on first pass)…'
     } else {
@@ -1404,10 +1421,12 @@ function updateShaderDrawer(): void {
 
   if (cTrans) {
     cTrans.textContent =
-      done != null && total != null ? `${done.toLocaleString()} / ${total.toLocaleString()}` : done != null ? done.toLocaleString() : '—'
+      shaderDone != null && shaderTotal != null ? `${shaderDone.toLocaleString()} / ${shaderTotal.toLocaleString()}` : shaderDone != null ? shaderDone.toLocaleString() : '—'
   }
   if (cCached) cCached.textContent = shaderStats.cached != null ? shaderStats.cached.toLocaleString() : '—'
-  if (cPipes) cPipes.textContent = shaderStats.pipelines != null ? shaderStats.pipelines.toLocaleString() : '—'
+  if (cPipes) cPipes.textContent = pipelineProgress?.total
+    ? `${pipelineProgress.done.toLocaleString()} / ${pipelineProgress.total.toLocaleString()}`
+    : shaderStats.pipelines != null ? shaderStats.pipelines.toLocaleString() : '—'
   if (cElapsed) {
     cElapsed.textContent = telemetry.startedAt ? formatDuration(Date.now() - telemetry.startedAt) : '00:00'
   }

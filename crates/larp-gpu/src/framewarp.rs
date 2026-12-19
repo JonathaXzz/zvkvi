@@ -60,7 +60,8 @@ static ENV_INIT: OnceLock<()> = OnceLock::new();
 /// Tunables (initialized once from `LARP_FRAME_WARP_*`, live-updatable).
 static WITH_FG: AtomicBool = AtomicBool::new(false);
 /// Default 1.9 deg keeps `nvngx_latewarp.dll` on its clean single-pass gather kernel (<2.0 deg).
-static MAX_DEG_BITS: AtomicU32 = AtomicU32::new(1.9f32.to_bits());
+const DEFAULT_REACH_DEG: f32 = 1.9;
+static MAX_DEG_BITS: AtomicU32 = AtomicU32::new(DEFAULT_REACH_DEG.to_bits());
 static INPUT_DELAY_MS_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 
 /// Lock states:
@@ -101,10 +102,9 @@ pub fn init_from_env() {
             WITH_FG.store(on, Ordering::Relaxed);
         }
         if let Ok(v) = std::env::var("LARP_FRAME_WARP_MAX_DEG")
-            && let Ok(deg) = v.trim().parse::<f32>()
-            && deg.is_finite()
+            && let Some(deg) = parse_reach_env(&v)
         {
-            MAX_DEG_BITS.store(deg.clamp(0.5, 15.0).to_bits(), Ordering::Relaxed);
+            MAX_DEG_BITS.store(deg.to_bits(), Ordering::Relaxed);
         }
         if let Ok(v) = std::env::var("LARP_FRAME_WARP_INPUT_DELAY_MS")
             && let Ok(ms) = v.trim().parse::<f32>()
@@ -113,6 +113,38 @@ pub fn init_from_env() {
             INPUT_DELAY_MS_BITS.store(ms.clamp(0.0, 50.0).to_bits(), Ordering::Relaxed);
         }
     });
+}
+
+/// Parses `LARP_FRAME_WARP_MAX_DEG` using the same finite-and-clamped policy
+/// across both the GPU runtime and the F10 settings display.
+pub fn parse_reach_env(text: &str) -> Option<f32> {
+    text.trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|d| d.is_finite())
+        .map(|d| d.clamp(0.5, 15.0))
+}
+
+/// The most the warp turns a frame (degrees, before the camera's, frame rate's
+/// and zoom's shares): a valid `LARP_FRAME_WARP_MAX_DEG` wins, then the
+/// setting, then 1.9. Always within `0.5..=15`.
+fn resolve_reach(env: Option<&str>, setting: Option<f32>) -> f32 {
+    env.and_then(parse_reach_env)
+        .or(setting.filter(|d| d.is_finite()))
+        .unwrap_or(DEFAULT_REACH_DEG)
+        .clamp(0.5, 15.0)
+}
+
+/// `frame_warp_reach` from settings.ini (`None`: default 1.9 degrees).
+/// `LARP_FRAME_WARP_MAX_DEG` takes precedence when it holds a number. It
+/// only bounds a warp that runs: with Frame Warp off (the default) nothing
+/// reads it.
+pub fn set_reach(degrees: Option<f32>) {
+    let env = std::env::var("LARP_FRAME_WARP_MAX_DEG").ok();
+    let reach = resolve_reach(env.as_deref(), degrees);
+    if MAX_DEG_BITS.swap(reach.to_bits(), Ordering::Relaxed) != reach.to_bits() {
+        tracing::info!(max_deg = reach, "frame warp: reach changed");
+    }
 }
 
 /// Selected only by the manual frame_warp entry in settings.ini.
@@ -1575,6 +1607,18 @@ pub(crate) fn record_warp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reach_prefers_a_valid_environment_value_then_the_setting_then_1_9() {
+        assert_eq!(resolve_reach(None, None), 1.9);
+        assert_eq!(resolve_reach(None, Some(3.0)), 3.0);
+        assert_eq!(resolve_reach(Some(" 2.5 "), Some(3.0)), 2.5);
+        assert_eq!(resolve_reach(Some("bad"), Some(3.0)), 3.0);
+        assert_eq!(resolve_reach(Some("NaN"), None), 1.9);
+        assert_eq!(resolve_reach(None, Some(f32::INFINITY)), 1.9);
+        assert_eq!(resolve_reach(None, Some(0.1)), 0.5);
+        assert_eq!(resolve_reach(Some("40"), None), 15.0);
+    }
 
     fn test_view(pos: [f64; 3], yaw_right: f64, pitch_up: f64) -> View {
         let base = View {

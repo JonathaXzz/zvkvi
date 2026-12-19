@@ -59,6 +59,22 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
             "HDR10",
             "HDR10 输出 (BT.2020 PQ)。需先在 Windows 显示设置中开启 HDR，否则自动回退到 SDR。",
         ),
+        "hdr_peak_brightness" => (
+            "HDR 峰值亮度",
+            "HDR 下最亮高光的亮度 (尼特)。请设为显示器的峰值亮度，游戏默认 1000。",
+        ),
+        "hdr_black_level" => (
+            "HDR 黑位",
+            "HDR 下暗部的深浅。数值越低黑色越深，游戏默认 50。",
+        ),
+        "hdr_brightness" => (
+            "HDR 画面亮度",
+            "HDR 下画面的整体亮度，高光不会超过峰值亮度。游戏默认 50。",
+        ),
+        "hdr_paper_white" => (
+            "HDR 界面亮度",
+            "HDR 下 HUD、游戏菜单以及 F9/F10 叠加层的亮度 (尼特)，默认 150。",
+        ),
         "frame_rate" => (
             "帧率上限",
             "目标每秒帧数：控制游戏请求的帧间隔与游戏时钟最小步进。",
@@ -78,6 +94,10 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
         "upscaler_sharpener" => (
             "DLSS 锐化器",
             "DLSS 锐化滤镜：AMD RCAS (防振铃+降噪，默认) 或 AMD CAS (对比度自适应微对比度)。实时生效。",
+        ),
+        "fsr_version" => (
+            "FSR 版本",
+            "FSR 超分时使用的 AMD FSR 版本：FSR 4 或 FSR 3.1。默认 RX 9000 (RDNA 4) 使用 FSR 4，其余显卡使用 FSR 3.1。",
         ),
         "neural_rendering" => (
             "神经渲染 (DLSS 5)",
@@ -115,6 +135,10 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
             "Reflex 2 帧扭曲 (实验性)",
             "实验性：基于最新鼠标输入对已渲染帧进行视角重投影以降低延迟。",
         ),
+        "frame_warp_reach" => (
+            "帧扭曲幅度",
+            "帧扭曲每帧最多转动的角度 (第三人称、载具和低帧率时更小)。超过 1.9 边缘拖影会增多。",
+        ),
         "texture_detail" => (
             "纹理细节",
             "控制游戏流式加载的纹理最高清晰度等级；较低选项可显著节省显存。",
@@ -123,6 +147,10 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
             "景深",
             "实验性。关闭：移除景深模糊，画面全程保持清晰对焦。",
         ),
+        "rain_fix" => (
+            "雨水修复 (F10 覆盖)",
+            "默认跟随启动器。选开或关会立即覆盖。任务和过场动画保留它们自己的雨。",
+        ),
         "swap_face_buttons" => (
             "交换 A/B 和 X/Y",
             "在游戏和本菜单中使用任天堂手柄的按键布局。键盘映射不变。",
@@ -130,6 +158,10 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
         "first_person" => (
             "第一人称视角",
             "在步行和驾驶时切换至第一人称视角。也可按 F7 或使用相机菜单中的第一人称提示切换 (仅 1.0.2.1)。",
+        ),
+        "first_person_fov" => (
+            "第一人称视野",
+            "16:9 下的基础水平视野角度，瞄准缩放仍然有效。",
         ),
         "vignette" => (
             "暗角",
@@ -183,6 +215,22 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
         "sync_interval" => (
             "垂直同步间隔",
             "每帧等待的显示器刷新次数；仅在帧率上限设为 0 时控制帧率。",
+        ),
+        "left_stick_sensitivity" => (
+            "左摇杆灵敏度",
+            "仅限手柄。低于 100% 时，推到底的移动与转向幅度会减小。",
+        ),
+        "left_stick_curve" => (
+            "左摇杆响应曲线",
+            "仅限手柄。二次曲线让小幅推动更柔和，推到底时不变。",
+        ),
+        "right_stick_sensitivity" => (
+            "右摇杆灵敏度",
+            "仅限手柄。低于 100% 时，推到底的镜头转动会变慢。",
+        ),
+        "right_stick_curve" => (
+            "右摇杆响应曲线",
+            "仅限手柄。二次曲线让小幅推动更柔和，推到底时不变。",
         ),
 
         // Untested page
@@ -340,7 +388,13 @@ pub(super) fn choice(text: &str) -> String {
         "xbox" => "Xbox 图标".to_owned(),
         "playstation" => "PlayStation 图标".to_owned(),
         "press Enter" => "按 Enter 确认".to_owned(),
-        other => other.to_owned(),
+        "linear" => "线性".to_owned(),
+        "quadratic" => "二次曲线".to_owned(),
+        "Game default" => "游戏默认".to_owned(),
+        other => match other.strip_suffix(" deg") {
+            Some(degrees) => format!("{degrees}°"),
+            None => other.to_owned(),
+        },
     }
 }
 
