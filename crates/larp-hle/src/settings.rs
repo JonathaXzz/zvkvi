@@ -1702,8 +1702,8 @@ mod tests {
     fn saved_fps_choices_and_environment_use_the_same_rate() {
         let def = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
         let mut opt = Opt { def, wanted: None, running: None, queued: None, title: Some(30.0), env: None };
-        assert_eq!(def.choices.len(), 9);
-        for fps in (20..=60).step_by(5) {
+        assert_eq!(def.choices.len(), 10);
+        for fps in (20..=60).step_by(5).chain([120]) {
             opt.running = parse(def, &fps.to_string()).unwrap();
             assert_eq!(opt.written(), Some(f64::from(fps)));
         }
