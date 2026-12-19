@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.5.0-pre.1 — upstream VODKA 0.8.1's launcher and overlays, rain, ray-tracing and memory fixes, NIS, 120 FPS, neural rendering looks
+
+Brings over upstream VODKA 0.8.x's redesigned launcher and in-game overlays, with every option of ours kept, and its weather, shader, memory and stability fixes. (#363)
+
+**Shaders are translated again once.** The translator changed, so the first start after updating rebuilds the shader and pipeline caches: run **Prepare Shaders** in the launcher once, or expect a long first load.
+
+**Download both zip files.** `vodka-nr-win64.zip` changed with this version (neural rendering's interface is now version 3): an older `nr\vodka_nr.dll` does not load with this `vodka.exe`, and the reverse. The launcher installs and repairs it under System → Runtimes. A model you already extracted into `nr\dlssnr-amd` stays.
+
+On an RX 9070 XT test PC (Core i7-14700K, 4K output from 1440p, FSR 3.1 Quality, 60 fps cap, the same scene, about 2 minutes each, one run each), 1.5.0-pre.1 averaged 54.0 fps against 54.3 for 1.4.2, with the lowest 5-second average at 49.8 against 49.9, and 10.69 GB of card memory at its peak against 10.57: the same, within one run's noise. The long-drive memory fixes do not show in a 2-minute run.
+
+- **Launcher**: upstream VODKA 0.8.1's single-window design (themes, Dawn splash, pages, presets on top with an info panel, VRAM card, version and update check on every page, Health checks, saves, profiles), with every option of ours kept. New: Console quality (Series S, Series X, PS5 Pro) beside the quality presets, with Undo; Rain fix; HDR and stick settings; overlay opacity, F9 position, F10 size; Neural Rendering set up from the launcher (runtime install, model extraction from your own `nvngx_dlssnr.dll`, a check before launch); the launcher loads DLLs from System32 only, so proxy DLLs such as `winmm.dll` beside it no longer crash it.
+- **F9 and F10**: redesigned translucent overlays (upstream's `larp-overlay`): F9 shows the displayed frame rate with the real one beside it, a 12-second frame-time graph and the frame generator with its multiplier; F10 has tabs (Graphics, Display, Controls, Key bindings, Advanced) and works with the mouse. `overlay_opacity` (40–100%), `panel_position`, `menu_scale` (75–115%), `panel_scale`, and performance alerts (`perf_alerts`, F11 dismisses). F9, the alerts and the shader progress are in Chinese when the overlay language or the game is Chinese.
+- **Rain**: falling rain streaks no longer go missing (the weather particles' counters were copied before the GPU wrote them); opt-in Rain fix (`rain_fix`, `LARP_RAIN_FIX=1`) gives free-roam wet weather its rain on 1.0.2.1.
+- **Shaders**: black terrain on RDNA (plain branches made plain once more after late folds), black squares in sunlight (sun tile pack), far streetlamps lit again (cube arrays), the sun shadow pyramid's point samples, and a 13th built-in ray-query-guarded replacement. Each has a switch: `LARP_SUN_TILE_PACK`, `LARP_CUBE_ARRAYS`, `LARP_ROUNDED_POINT_SAMPLES`.
+- **Memory**: textures are freed when their memory is unmapped (VRAM no longer climbs on long drives; `LARP_PLACED_UNMAP_EVICT=0` keeps the old way), depth planes made at first use, 2 MiB ray-tracing slabs and geometry chunks on cards under 10 GiB.
+- **Stability**: storage reads can no longer write into reused memory; texture aliasing barriers and R11G11B10 isolation (blue/cyan artifacts); DRED collected once when several threads fail; freed view slots wait past the presents in flight; traces never use an acceleration structure from an unsubmitted list; a full wait after structure builds (`LARP_RT_SCOPED_BARRIERS=1` for the old scoped one); RTAS copy barriers under Wine.
+- **Picture**: NIS sharpening (`upscaler_sharpener = nis`; FSR's own sharpening goes off under it), RCAS and CAS keep HDR highlights, the idle sharpening texture is freed; a 120 FPS cap; HDR brightness, paper white, peak brightness and black level; stick curves and sensitivity; first-person FOV; FSR frame generation gets HDR10 as PQ; FSR resets its history after a failed frame.
+- **Neural rendering looks**: `neural_style` (Standard, Natural, Cinematic), intensity, local structure, local tone, skin mask and skin structure, live in F10 and in the launcher.
+- **XeSS frame generation 3x and 4x** on AMD and NVIDIA cards (#364).
+- **Smaller fixes**: XMA quantisation steps, DirectStorage zlib reads retried past the file cache, the DualSense/DS4 stick centre reads exactly 0, XeSS frame generation's failed status queries, oversized direct dispatches.
+
 ## Unreleased
 
 - **XeSS frame generation 3x and 4x on AMD and NVIDIA cards**: Intel's `libxess_fg.dll` generates at most one frame off Intel Arc. For the build the runtime download installs (1.3.1.78, XeSS SDK 3.0.2) that cap is now lifted in memory before its swap chain is made, up to three generated frames (4x). Each generated frame also gets a time slot of its own, so 3x and 4x do not show up as a clump of frames followed by a gap. Any other build keeps Intel's 2x. Ported from HJY-hajiyang/VDL-FSR (GPL-3.0), after OptiScaler / AMD-NR's XeFGUnlock and XeFGPacing. `LARP_XESS_MFG_UNLOCK=0` keeps Intel's cap; `LARP_XESS_FG_PACING=0` leaves the frame times to Intel's library.
