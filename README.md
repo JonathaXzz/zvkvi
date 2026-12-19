@@ -7,7 +7,7 @@
 
 [VODKA](https://github.com/skuza-oss/vodka) made to run on **AMD Radeon cards**. VODKA is skuza's fast fork of `larp`, the Xbox Series compatibility layer, and it supports NVIDIA only: on AMD it crashes while compiling shaders. This fork fixes that. It runs the Xbox Series version of the game on a Windows PC from **your own copy**.
 
-> **This repository contains no game files, game code, game assets, saves, caches, or proprietary SDK binaries.** You need your own copy of the game. The project is independent of the game's developer and publisher, and of VODKA's author.
+> **This repository contains no game files, game assets, saves, caches, or proprietary SDK binaries.** Twelve replacement shaders in `shaders/replace`, also built into `vodka.exe`, come from VODKA and are derived from translations of the game's own shaders. You need your own copy of the game. The project is independent of the game's developer and publisher, and of VODKA's author.
 
 ## Status
 
@@ -32,7 +32,7 @@
 
    The game folder is the one that holds `MicrosoftGame.config` and the executable it names. It is remembered, so later starts need only `.\play.ps1`.
 4. **The first start**
-   - It downloads VODKA's replacement shaders from [VODKA's own v0.6.1 release](https://github.com/skuza-oss/vodka/releases/tag/v0.6.1), and Microsoft's Direct3D 12 runtime and AMD FidelityFX from their publishers (`get-runtimes.ps1`, which checks each file against a pinned SHA-256; the launcher does the same on its Runtimes page). This repository and its releases hold no shaders.
+   - It downloads VODKA's replacement shaders from [VODKA's own v0.6.1 release](https://github.com/skuza-oss/vodka/releases/tag/v0.6.1), and Microsoft's Direct3D 12 runtime and AMD FidelityFX from their publishers (`get-runtimes.ps1`, which checks each file against a pinned SHA-256; the launcher does the same on its Runtimes page). This repository and its releases hold no shader pack: only twelve of these shaders, with a fix for RDNA 4, are built into `vodka.exe` and used on AMD cards in place of the downloaded ones (`LARP_GUARDED_SHADERS=0` turns that off).
    - The release's `play.ps1` and the launcher keep the shaders in `shader-replace` beside `vodka.exe`.
    - Then the game window opens and compiles shaders and pipelines at the start screen. That took about 10 minutes on a Ryzen 7 9800X3D; expect up to 25. Press A (or Enter) at the start screen; the game goes on when the compiling is done.
    - If the game closes during this first start, run `play.ps1` again. What was compiled is kept, and later starts take under a minute.
@@ -361,7 +361,7 @@ Install Rust via rustup, Visual Studio Build Tools with the C++ x64 workload and
 .\scripts\build-release.ps1
 ```
 
-The script builds `vodka.exe` with `-C target-cpu=x86-64-v3` and `vodka-znver5.exe` with `-C target-cpu=znver5` (in `<TargetDir>\znver5`; `-NoZen5` leaves it out), and writes `dist\vodka-rdna-win64`, its ZIP, and `dist\SHA256SUMS.txt`. The replacement shaders are not part of it: `scripts\shader-pack.sha256` lists VODKA v0.6.1's, which the launcher and `play.ps1` download. Use `-TargetDir` to choose the Cargo output location or `-SkipBuild` to repackage an existing compatible release build. To run a source build, extract the resulting ZIP outside the checkout and follow the quick start.
+The script builds `vodka.exe` with `-C target-cpu=x86-64-v3` and `vodka-znver5.exe` with `-C target-cpu=znver5` (in `<TargetDir>\znver5`; `-NoZen5` leaves it out), and writes `dist\vodka-rdna-win64`, its ZIP, and `dist\SHA256SUMS.txt`. The replacement shaders are not part of it, but for the twelve built into the executables (`apps/larp/src/guarded.rs`): `scripts\shader-pack.sha256` lists VODKA v0.6.1's, which the launcher and `play.ps1` download. Use `-TargetDir` to choose the Cargo output location or `-SkipBuild` to repackage an existing compatible release build. To run a source build, extract the resulting ZIP outside the checkout and follow the quick start.
 
 For a launcher build, install Node.js, pnpm, and WebView2. In `launcher\`, run `pnpm install` and `pnpm tauri build`. The packager bundles the launcher as `vodka-launcher.exe` when available.
 
