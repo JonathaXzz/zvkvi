@@ -149,6 +149,17 @@ VODKA 从不检查显卡是不是 AMD，所以 larp 的 AMD 版本里那些兼�
 - **视图堆固定为 1,000,000 个视图**（`LARP_UNCAPPED_VIEWS=1` 使用更大的堆）。替换着色器里写死了这个堆的槽位；larp 的 AMD 版本发现，AMD 上用更大的堆时游戏世界会全黑。
 - **工具**：`LARP_FRAMETIMES=<文件>` 记录每一帧的间隔；`LARP_PIPELINE_TRACE`、`LARP_PREPARE_ONLY`、`LARP_PREPARE_SAVE` 用来找出让驱动编译器崩溃的着色器。
 
+## 可重复的测试
+
+`test-route.ps1`（与 `play.ps1` 放在一起）每次都用同样的方式跑测试场景，两次运行或两个版本可以直接对比。一个场景是你自己的场景包文件夹里的一个文件夹：在起点存档后冻结的数据文件夹副本，加一条路线（输入脚本）。每次运行都从这份存档的新副本开始（自动存档不会改变起点），没有行人和交通；路线从世界出现那一刻开始计时（不是从程序启动，所以编译和加载时间不会让它偏移），按路线截图，路线结束后关闭游戏。
+
+1. 在游戏里走到起点（比如中午的街道，旁边停一辆车，手里拿枪），存档并退出，然后冻结为场景：`.\test-route.ps1 -Pack D:\vr-tests -Scene day-street -Freeze`
+2. 用手柄录一次路线（不录键盘和鼠标）。开始画面会自动跳过；走路、射击、开车，然后退出游戏：`.\test-route.ps1 -Pack D:\vr-tests -Scene day-street -Record`。之后在 `route.txt` 里加 `w<秒> mark <名字>` 把帧时间分段，加 `w<秒> shot <名字>` 截图。所有步骤见 `scripts\test-route-example.txt`。
+3. 用同样的方法做更多场景：同一地点的夜晚、雨天、日落（长阴影）。
+4. 全部运行（或用 `-Scene night-street` 只跑一个）：`.\test-route.ps1 -Pack D:\vr-tests -Runs 3`
+
+结果在 `D:\vr-tests\results\<时间>\`：每次运行的帧时间、截图、日志和 `crashes.log`（如果有）；`summary.csv` 里有每段的平均 fps、1% 和 0.1% low、最长帧；`compare.txt` 把这一批和上一批放在一起对比。场景文件夹里的 `scene.ini` 只为该场景设置变量，每行一个 `NAME=value`（例如路线需要一辆存档不会保留的路边车时，写 `LARP_TRAFFIC_DENSITY=1`）。
+
 ## 配置要求
 
 - **AMD Radeon 显卡**，支持 Direct3D 12、Shader Model 6.6 和硬件光线追踪。只在 RX 7900 XTX 上测试过。NVIDIA 显卡请直接用 [VODKA](https://github.com/skuza-oss/vodka)。

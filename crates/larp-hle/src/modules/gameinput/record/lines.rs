@@ -13,7 +13,7 @@ const REST: f32 = 0.1;
 /// makes it.
 pub const HEADER: &str = "# Recorded with LARP_INPUT_RECORD: the controller on pad slot 0, from the world's first tick.\n\
 # Add `w<seconds> mark <label>` and `w<seconds> shot <name>` lines where you want them.\n\
-0s until-world a 1500\n";
+0s until-world a 1500\nw0 mark world\n";
 
 fn round(v: f32) -> f32 {
     let r = (v / STEP).round() * STEP;
@@ -149,8 +149,9 @@ mod tests {
     }
 
     #[test]
-    fn the_header_starts_with_the_start_screen_press() {
+    fn the_header_starts_with_the_start_screen_press_and_a_mark() {
         assert!(HEADER.lines().any(|l| l == "0s until-world a 1500"));
+        assert!(HEADER.lines().any(|l| l == "w0 mark world"));
     }
 
     #[test]
@@ -163,6 +164,6 @@ mod tests {
         }
         let steps = crate::modules::gameinput::script::steps::parse(&text, NAMES)
             .expect("a recording is a script");
-        assert_eq!(steps.len(), 5);
+        assert_eq!(steps.len(), 6);
     }
 }

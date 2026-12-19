@@ -238,6 +238,18 @@ mod tests {
     }
 
     #[test]
+    fn the_example_route_parses() {
+        const ALL: &[(&str, u32)] = &[("A", 1), ("X", 2), ("Y", 4)];
+        let text = include_str!("../../../../../../scripts/test-route-example.txt");
+        let steps = parse(text, ALL).expect("the example route is a script");
+        assert_eq!(
+            steps.first().map(|s| &s.what),
+            Some(&What::UntilWorld(1, Duration::from_millis(1500)))
+        );
+        assert_eq!(steps.last().map(|s| &s.what), Some(&What::Done));
+    }
+
+    #[test]
     fn steps_describe_themselves_as_lines() {
         assert_eq!(
             describe(&What::UntilWorld(A, Duration::from_millis(1500)), BUTTONS),
