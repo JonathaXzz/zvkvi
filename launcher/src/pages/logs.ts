@@ -26,7 +26,8 @@ function refineFailureNotice({ kind, message: raw, startupError, total }: Proces
   }
   if (startupError === 'enhancedBarriers') {
     return {
-      text: 'VODKA requires Direct3D 12 enhanced barriers, which are unavailable on the selected GPU (0x887A0004).',
+      // Translated here, as the Direct3D 12 notice below, so it carries ZvkVI's name in every language.
+      text: t('VODKA requires Direct3D 12 enhanced barriers, which are unavailable on the selected GPU (0x887A0004).'),
       actions: [{ ...logs, primary: true }],
     }
   }

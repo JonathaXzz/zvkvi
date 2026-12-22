@@ -213,6 +213,12 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'discordPresence',
+    label: 'Discord presence',
+    description: 'Shows Grand Theft Auto VI on your Discord profile, with the time played, while the game runs. Needs Discord open on the PC.',
+    control: 'toggle',
+  },
+  {
     key: 'skipIntro',
     label: 'Skip Intro Movies',
     description: '',
@@ -231,10 +237,30 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'giFineGrid',
+    label: 'Fine-grid indirect light (GI)',
+    description: "Low, medium and high global illumination use ultra's lighting grid, so rooms lit through windows have no blotches crawling over the walls. Costs a little GPU. Takes effect at the next start.",
+    control: 'toggle',
+  },
+  {
     key: 'asyncCompute',
     label: 'Async Compute Queue',
     description: 'Boosts GPU performance. Turn off if your driver crashes.',
     control: 'toggle',
+  },
+  {
+    key: 'graphicsApi',
+    label: 'Graphics API',
+    description: 'DirectX 12 is the recommended route. Vulkan (experimental) draws through vkd3d-proton and DXVK from the vulkan folder; it prepares its own pipelines and may close the game on some AMD drivers.',
+    control: 'select',
+    choices: [['dx12', 'DirectX 12 (recommended)'], ['vulkan', 'Vulkan (experimental)']],
+  },
+  {
+    key: 'inputMode',
+    label: 'Input mode',
+    description: 'Which devices the game listens to. Keyboard and mouse only ignores controllers (no rumble). Controller only ignores the keyboard and mouse in the game; F10 and the overlay keys still work.',
+    control: 'select',
+    choices: [['auto', 'Keyboard, mouse and controller'], ['kbm', 'Keyboard and mouse only'], ['pad', 'Controller only']],
   },
   {
     key: 'prepareMode',
@@ -353,6 +379,7 @@ export const launchFields: LaunchFieldMeta[] = [
     choices: [
       ['auto', 'Auto'],
       ['en', 'English'],
+      ['pt-BR', 'Português (Brasil)'],
       ['zh-CN', '简体中文'],
     ],
   },
@@ -712,8 +739,8 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
   ],
   frame_rate: [
     { value: 'default', label: 'Auto' },
-    // This core offers 20 to 60 FPS in five-frame steps, and 120.
-    ...['20', '25', '30', '35', '40', '45', '50', '55', '60', '120'].map(value => ({ value, label: value })),
+    // This core offers 20 to 60 FPS in five-frame steps, 120 and the usual fast displays up to 240.
+    ...['20', '25', '30', '35', '40', '45', '50', '55', '60', '120', '144', '165', '180', '200', '240'].map(value => ({ value, label: value })),
   ],
   perf_alerts: [
     { value: 'auto', label: 'Auto', matches: ['default', 'auto'] },
@@ -764,6 +791,7 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '2x', label: '2×' },
     { value: '3x', label: '3×' },
     { value: '4x', label: '4×' },
+    { value: '6x', label: '6×' },
   ],
   frame_generator: [
     { value: 'default', label: 'Auto' },
@@ -832,6 +860,7 @@ export const runtimeHighlights: Record<string, string> = {
 
 /* Crisp 1.5px stroke monochrome SVG icons (100% inline, CSP 'self' compliant) */
 export const icons = {
+  home: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.2 8 2.6l5.5 4.6V13a.8.8 0 0 1-.8.8H9.6V10H6.4v3.8H3.3a.8.8 0 0 1-.8-.8V7.2Z"/></svg>`,
   mods: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5.5h2.2a1.4 1.4 0 1 1 2.6 0H10v2.3a1.4 1.4 0 1 1 0 2.6V13H3V5.5Z"/></svg>`,
   setup: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8 13.2 4v3.6c0 3.1-2.2 5.6-5.2 6.6-3-1-5.2-3.5-5.2-6.6V4L8 1.8Z"/><path d="m5.6 8 1.7 1.7 3.2-3.4"/></svg>`,
   brand: `<svg viewBox="588 545 360 363" aria-hidden="true"><g fill="var(--accent, #ff7412)"><mask id="h5mini" maskUnits="userSpaceOnUse" x="588" y="545" width="360" height="363"><rect x="588" y="545" width="360" height="363" fill="white"/><path fill="black" d="M622 644Q615 621 636 621H690Q708 621 715 640L766 780L825 655Q852 585 916 612Q929 619 922 632Q858 618 835 671Q882 637 907 666Q868 655 814 716Q865 681 893 696Q853 696 798 766Q830 734 875 732L818 841Q807 861 790 861H749Q721 861 708 831Z"/></mask><path mask="url(#h5mini)" d="M588 630Q588 545 673 545H863Q948 545 948 630V823Q948 908 863 908H673Q588 908 588 823Z"/></g></svg>`,

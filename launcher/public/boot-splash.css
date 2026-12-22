@@ -1,6 +1,6 @@
 html, body {
   margin: 0;
-  background: #0c0b0a;
+  background: #070707;
 }
 
 .boot-splash {
@@ -9,7 +9,7 @@ html, body {
   z-index: 9999;
   display: grid;
   place-items: center;
-  background: linear-gradient(180deg, var(--bg-elevated, #141210), var(--bg, #0c0b0a) 55%);
+  background: linear-gradient(180deg, var(--bg-elevated, #0f0e0e), var(--bg, #070707) 55%);
   opacity: 1;
 }
 
@@ -32,12 +32,28 @@ html, body {
 .boot-splash-word {
   font: italic 900 34px/1 Archivo, system-ui, sans-serif;
   letter-spacing: 0.04em;
-  color: var(--fg, #f5f2ee);
+  color: var(--fg, #f7f3f3);
+}
+
+.boot-splash-logo {
+  display: block;
+  width: 240px;
+  height: auto;
+  filter: drop-shadow(0 0 18px rgb(232 20 28 / 55%));
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .boot-splash:not(.is-playing) .dawn-sky,
+  .boot-splash:not(.is-playing) .boot-splash-logo,
   .boot-splash:not(.is-playing) .boot-splash-word {
     opacity: 0;
   }
+  .boot-splash.is-playing .boot-splash-logo,
+  .boot-splash.is-playing .boot-splash-word {
+    animation: zv-splash-in 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+}
+
+@keyframes zv-splash-in {
+  from { opacity: 0; transform: scale(0.94); }
+  to { opacity: 1; transform: none; }
 }

@@ -14,8 +14,13 @@
 //! `XMemVirtualAlloc`), at a size no quality option reaches, and the two
 //! entries are detoured: an allocation's pages are committed when the
 //! allocator hands it out ([`allocated`]), and when it is freed the pages
-//! no neighbour shares are given back ([`freeing`]). The process then
-//! holds what the title has allocated, not the console's worst case.
+//! no neighbour shares are kept committed for the next allocation there, up
+//! to a budget (`LARP_WC_KEEP`, 64 MiB unless set), and past it the ones
+//! kept longest are given back ([`freeing`]). The process then holds what
+//! the title has allocated and a little more, and an allocation that comes
+//! back to a range just freed costs no call of the host's and no fault for
+//! each page's first touch. (The kept pages and the commit outside the lock
+//! are larp-more-better's, GPL-3.0-or-later.)
 //!
 //! The pages are given back before the allocator hears of the free: until
 //! then no other allocation can be handed their range, and one handed a
@@ -30,7 +35,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_DECOMMIT, VirtualAlloc, VirtualFree};
 
@@ -43,18 +48,58 @@ static ALLOCATOR: AtomicUsize = AtomicUsize::new(0);
 /// zeros until [`reserved`].
 static RANGE: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 static PROTECT: AtomicUsize = AtomicUsize::new(0);
-/// Live allocations by address: their lengths.
-static LIVE: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
+
+/// A live allocation: its length, which one it is of all since the start
+/// (an address comes back), and the bytes counted as committed for it.
+struct LiveRange {
+    len: usize,
+    generation: u64,
+    credited: u64,
+}
+
+/// The live allocations by address, and the pages kept of freed ones.
+struct Live {
+    ranges: BTreeMap<usize, LiveRange>,
+    next: u64,
+    kept: Kept,
+}
+
+impl Live {
+    fn add(&mut self, at: usize, len: usize, counters: &[AtomicU64; 8]) -> u64 {
+        let generation = self.next;
+        self.next = self.next.wrapping_add(1);
+        if let Some(old) = self.ranges.insert(at, LiveRange { len, generation, credited: 0 }) {
+            counters[0].fetch_sub(old.credited, Relaxed);
+        }
+        generation
+    }
+
+    fn credit(&mut self, at: usize, generation: u64, bytes: u64, counters: &[AtomicU64; 8]) -> bool {
+        let Some(range) = self.ranges.get_mut(&at).filter(|r| r.generation == generation) else {
+            return false;
+        };
+        range.credited = bytes;
+        let now = counters[0].fetch_add(bytes, Relaxed) + bytes;
+        counters[1].fetch_max(now, Relaxed);
+        true
+    }
+}
+
+/// An allocation is in here before its pages are committed, which happens
+/// outside the lock: from then on no free gives back a page it reaches.
+static LIVE: Mutex<Live> = Mutex::new(Live { ranges: BTreeMap::new(), next: 0, kept: Kept::new() });
 /// Bytes committed now and at most, pages committed by the handler, and
 /// commits the host refused; then, since [`figures`] last took them, the
 /// commits of [`allocated`], nanoseconds in them, the decommits of
-/// [`freeing`] and nanoseconds in them (each under the live allocations'
-/// lock, in every build).
+/// [`freeing`] and nanoseconds in them.
 static COUNTS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 const COMMITS: usize = 4;
 const COMMIT_NS: usize = 5;
 const DECOMMITS: usize = 6;
 const DECOMMIT_NS: usize = 7;
+/// Since [`figures`] last took them: allocations served by pages kept, and
+/// their bytes.
+static SERVED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// Frames presented when [`figures`] last took the per-frame counts.
 static FIGURES_FRAME: AtomicU64 = AtomicU64::new(0);
 
@@ -76,16 +121,17 @@ pub fn on_demand(kind: u32, flags: u64, protect: u32) -> bool {
 pub fn reserved(base: usize, len: usize, protect: u32) {
     PROTECT.store(protect as usize, Relaxed);
     RANGE[1].store(base + len, Relaxed);
-    RANGE[0].store(base, Relaxed);
+    live().kept.reserve(base, base + len);
+    RANGE[0].store(base, Release);
     install();
 }
 
 fn in_range(at: usize) -> bool {
-    let base = RANGE[0].load(Relaxed);
+    let base = RANGE[0].load(Acquire);
     base != 0 && base <= at && at < RANGE[1].load(Relaxed)
 }
 
-fn live() -> std::sync::MutexGuard<'static, BTreeMap<usize, usize>> {
+fn live() -> std::sync::MutexGuard<'static, Live> {
     LIVE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -97,11 +143,25 @@ pub fn allocated(allocator: usize, at: usize, len: usize) {
     }
     let len = len.max(1);
     let (from, to) = (at & !(PAGE - 1), (at + len).next_multiple_of(PAGE));
-    let mut live = live();
-    live.insert(at, len);
+    let keep = keep_budget_bytes() != 0;
+    let generation = {
+        let mut state = live();
+        let generation = state.add(at, len, &COUNTS);
+        if keep {
+            state.kept.take(from, to);
+            if state.kept.all(from, to) {
+                state.credit(at, generation, (to - from) as u64, &COUNTS);
+                SERVED[0].fetch_add(1, Relaxed);
+                SERVED[1].fetch_add((to - from) as u64, Relaxed);
+                return;
+            }
+        }
+        generation
+    };
     let started = std::time::Instant::now();
     // SAFETY: pages of the heap's reservation; committing a committed page
-    // leaves it as it is.
+    // leaves it as it is. No free gives back a page of the live allocation
+    // added above, and its caller has no address to free yet.
     let done = unsafe { VirtualAlloc(from as *const _, to - from, MEM_COMMIT, PROTECT.load(Relaxed) as u32) };
     COUNTS[COMMIT_NS].fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
     COUNTS[COMMITS].fetch_add(1, Relaxed);
@@ -111,29 +171,36 @@ pub fn allocated(allocator: usize, at: usize, len: usize) {
         tracing::error!(at = format_args!("{at:#x}"), len, %error, "write-combined heap: an allocation's pages could not be committed");
         return;
     }
-    let now = COUNTS[0].fetch_add((to - from) as u64, Relaxed) + (to - from) as u64;
-    COUNTS[1].fetch_max(now, Relaxed);
+    let mut state = live();
+    if state.credit(at, generation, (to - from) as u64, &COUNTS) && keep {
+        state.kept.mark(from, to, true);
+    }
 }
 
 /// The allocator object `allocator` is about to free the allocation at
-/// `at`: the pages no live neighbour shares are given back.
+/// `at`: the pages no live neighbour shares are kept, or given back when
+/// `LARP_WC_KEEP` is 0.
 pub fn freeing(allocator: usize, at: usize) {
     if at == 0 || allocator != ALLOCATOR.load(Relaxed) || !in_range(at) {
         return;
     }
-    let mut live = live();
-    let Some(len) = live.remove(&at) else {
+    let mut state = live();
+    let Live { ranges, kept, .. } = &mut *state;
+    let Some(LiveRange { len, credited, .. }) = ranges.remove(&at) else {
         return;
     };
-    let below = live.range(..at).next_back().map_or(0, |(&a, &n)| a + n);
-    let above = live.range(at..).next().map_or(usize::MAX, |(&a, _)| a);
+    let below = ranges.range(..at).next_back().map_or(0, |(&a, r)| a + r.len);
+    let above = ranges.range(at..).next().map_or(usize::MAX, |(&a, _)| a);
     let from = (at & !(PAGE - 1)).max(below.next_multiple_of(PAGE));
     let to = (at + len).next_multiple_of(PAGE).min(above & !(PAGE - 1));
-    // What the commit counted and this does not give back stays counted
-    // with the neighbours that share it: the figure is pages, not bytes
-    // asked for, and a page two allocations share was counted by each.
-    COUNTS[0].fetch_sub(((at + len).next_multiple_of(PAGE) - (at & !(PAGE - 1))) as u64, Relaxed);
+    // (A commit the host refused was never counted.)
+    COUNTS[0].fetch_sub(credited, Relaxed);
     if from < to {
+        let budget = keep_budget_bytes();
+        if budget != 0 {
+            keep_range(kept, ranges, from, to, budget);
+            return;
+        }
         let started = std::time::Instant::now();
         // SAFETY: whole pages of the heap's reservation that no live
         // allocation reaches; the allocator has not freed the range yet,
@@ -148,9 +215,9 @@ pub fn freeing(allocator: usize, at: usize) {
 /// page two allocations share counted for each), pages the handler
 /// committed for an access outside a live allocation, and commits the host
 /// refused; then per frame since the last call, commits, milliseconds in
-/// them, decommits and milliseconds in them. `None` while the heap is the
-/// title's own commit.
-pub(crate) fn figures() -> Option<([u64; 4], [f64; 4])> {
+/// them, decommits and milliseconds in them, allocations served by kept
+/// pages and their MiB. `None` while the heap is the title's own commit.
+pub(crate) fn figures() -> Option<([u64; 4], [f64; 6])> {
     if RANGE[0].load(Relaxed) == 0 {
         return None;
     }
@@ -160,7 +227,186 @@ pub(crate) fn figures() -> Option<([u64; 4], [f64; 4])> {
         let n = COUNTS[i].swap(0, Relaxed) as f64 / frames;
         if i == COMMIT_NS || i == DECOMMIT_NS { n / 1e6 } else { n }
     });
-    Some((std::array::from_fn(|i| COUNTS[i].load(Relaxed)), per_frame))
+    let [commits, commit_ms, decommits, decommit_ms] = per_frame;
+    let [served, bytes] = [0, 1].map(|i| SERVED[i].swap(0, Relaxed) as f64 / frames);
+    Some((
+        std::array::from_fn(|i| COUNTS[i].load(Relaxed)),
+        [commits, commit_ms, decommits, decommit_ms, served, bytes / f64::from(1 << 20)],
+    ))
+}
+
+/// `LARP_WC_KEEP`: MiB (2 to 256), or off.
+fn parse_keep_budget(raw: Option<&str>) -> usize {
+    let mib = match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "off" | "false" | "no") => 0,
+        Some(value) => value.parse::<u64>().ok()
+            .filter(|&mib| mib >= 2)
+            .map_or(64, |mib| mib.min(256)),
+        None => 64,
+    };
+    (mib as usize) << 20
+}
+
+/// Bytes of freed pages kept committed at most (`LARP_WC_KEEP`).
+fn keep_budget_bytes() -> usize {
+    static BUDGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        let raw = std::env::var("LARP_WC_KEEP")
+            .ok();
+        let budget = parse_keep_budget(raw.as_deref());
+        tracing::info!(
+            on = budget != 0,
+            budget_mb = budget >> 20,
+            "write-combined heap: freed pages kept committed for the next allocation, up to a budget (LARP_WC_KEEP)"
+        );
+        budget
+    })
+}
+
+/// The kept ranges, under the live allocations' lock.
+struct Kept {
+    /// The reservation's start, 0 until [`Kept::reserve`].
+    base: usize,
+    /// Pages of the reservation known committed, a bit each from its start.
+    bits: Vec<u64>,
+    /// Kept ranges by start: end and age.
+    ranges: BTreeMap<usize, (usize, u64)>,
+    /// The same by age: (age, start).
+    ages: std::collections::BTreeSet<(u64, usize)>,
+    bytes: usize,
+    next: u64,
+}
+
+impl Kept {
+    const fn new() -> Kept {
+        Kept {
+            base: 0,
+            bits: Vec::new(),
+            ranges: BTreeMap::new(),
+            ages: std::collections::BTreeSet::new(),
+            bytes: 0,
+            next: 0,
+        }
+    }
+
+    /// Room for a bit per page of `[base, end)`, once.
+    fn reserve(&mut self, base: usize, end: usize) {
+        if !self.bits.is_empty() || end <= base {
+            return;
+        }
+        self.base = base;
+        self.bits = vec![0; ((end - base) / PAGE).div_ceil(64)];
+    }
+
+    /// Bit numbers of the pages of `[from, to)`.
+    fn pages(&self, from: usize, to: usize) -> std::ops::Range<usize> {
+        let most = self.bits.len() * 64;
+        let page = |at: usize| (at.saturating_sub(self.base) / PAGE).min(most);
+        page(from)..page(to)
+    }
+
+    fn mark(&mut self, from: usize, to: usize, on: bool) {
+        for i in self.pages(from, to) {
+            if on {
+                self.bits[i / 64] |= 1 << (i % 64);
+            } else {
+                self.bits[i / 64] &= !(1 << (i % 64));
+            }
+        }
+    }
+
+    /// Whether every page of `[from, to)` is known committed.
+    fn all(&self, from: usize, to: usize) -> bool {
+        let mut pages = self.pages(from, to);
+        from >= self.base && pages.len() == (to - from) / PAGE && pages.all(|i| self.bits[i / 64] >> (i % 64) & 1 != 0)
+    }
+
+    fn insert(&mut self, start: usize, end: usize, age: u64) {
+        self.ranges.insert(start, (end, age));
+        self.ages.insert((age, start));
+        self.bytes += end - start;
+    }
+
+    /// Takes `[from, to)` out of the kept ranges (what is kept either side
+    /// stays, with its age).
+    fn take(&mut self, from: usize, to: usize) {
+        let mut hit: Vec<(usize, usize, u64)> = Vec::new();
+        if let Some((&s, &(e, age))) = self.ranges.range(..from).next_back()
+            && e > from
+        {
+            hit.push((s, e, age));
+        }
+        hit.extend(self.ranges.range(from..to).map(|(&s, &(e, age))| (s, e, age)));
+        for (s, e, age) in hit {
+            self.ranges.remove(&s);
+            self.ages.remove(&(age, s));
+            self.bytes -= e - s;
+            if s < from {
+                self.insert(s, from, age);
+            }
+            if e > to {
+                self.insert(to, e, age);
+            }
+        }
+    }
+
+    /// `[from, to)` kept, the youngest.
+    fn keep(&mut self, from: usize, to: usize) {
+        self.take(from, to);
+        let age = self.next;
+        self.next += 1;
+        self.insert(from, to, age);
+    }
+
+    fn oldest(&mut self) -> Option<(usize, usize)> {
+        let (_, start) = self.ages.pop_first()?;
+        let (end, _) = self.ranges.remove(&start)?;
+        self.bytes -= end - start;
+        Some((start, end))
+    }
+
+    /// Past `budget`, the oldest kept ranges let go: those to decommit
+    /// (marked not committed here), and how many a live allocation of
+    /// `live` still reaches (left committed, never expected).
+    fn trim(&mut self, budget: usize, live: &BTreeMap<usize, LiveRange>) -> (Vec<(usize, usize)>, usize) {
+        let (mut out, mut under_live) = (Vec::new(), 0);
+        while self.bytes > budget {
+            let Some((s, e)) = self.oldest() else { break };
+            if live.range(..e).next_back().is_some_and(|(&a, r)| (a + r.len).next_multiple_of(PAGE) > s) {
+                under_live += 1;
+                continue;
+            }
+            self.mark(s, e, false);
+            out.push((s, e));
+        }
+        (out, under_live)
+    }
+}
+
+/// A free's pages `[from, to)` kept; past the budget the oldest kept are
+/// decommitted. `live` is the live allocations (their lock held).
+fn keep_range(k: &mut Kept, live: &BTreeMap<usize, LiveRange>, from: usize, to: usize, budget: usize) {
+    k.keep(from, to);
+    let (gone, under_live) = k.trim(budget, live);
+    if under_live != 0 {
+        tracing::warn!(under_live, "write-combined heap: a kept range under a live allocation; left committed");
+    }
+    for (s, e) in gone {
+        let started = std::time::Instant::now();
+        // SAFETY: whole pages of the heap's reservation that no live
+        // allocation reaches (checked by `trim`, under the live lock).
+        unsafe { VirtualFree(s as *mut _, e - s, MEM_DECOMMIT) };
+        COUNTS[DECOMMIT_NS].fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
+        COUNTS[DECOMMITS].fetch_add(1, Relaxed);
+    }
+}
+
+/// The fault path only commits an already reserved page. It does not update
+/// what is counted for a live allocation, nor the pages known committed.
+fn commit_fault_page(page: usize, protect: u32) -> bool {
+    // SAFETY: callers supply a page of an owned reservation. An overlapping
+    // decommit can make this instruction fault again, as in the legacy path.
+    !unsafe { VirtualAlloc(page as *const _, PAGE, MEM_COMMIT, protect) }.is_null()
 }
 
 /// Installs the handler for an access of the heap outside a live
@@ -181,10 +427,7 @@ fn install() {
             return EXCEPTION_CONTINUE_SEARCH;
         }
         let page = at & !(PAGE - 1);
-        // SAFETY: a page of the heap's reservation. No lock is taken: a
-        // free giving the same page back at this moment leaves it to fault
-        // once more.
-        if unsafe { VirtualAlloc(page as *const _, PAGE, MEM_COMMIT, PROTECT.load(Relaxed) as u32) }.is_null() {
+        if !commit_fault_page(page, PROTECT.load(Relaxed) as u32) {
             return EXCEPTION_CONTINUE_SEARCH;
         }
         if COUNTS[2].fetch_add(1, Relaxed) < 8 {
@@ -203,4 +446,152 @@ fn install() {
     ONCE.call_once(|| unsafe {
         AddVectoredExceptionHandler(1, Some(outside));
     });
+}
+
+#[cfg(test)]
+mod keep_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn keep_budget_accepts_mib_and_legacy_switches() {
+        for (raw, mib) in [
+            (None, 64),
+            (Some(""), 64),
+            (Some(" "), 64),
+            (Some("1"), 64),
+            (Some(" On "), 64),
+            (Some("true"), 64),
+            (Some("yes"), 64),
+            (Some("0"), 0),
+            (Some("OFF"), 0),
+            (Some("false"), 0),
+            (Some("no"), 0),
+            (Some("2"), 2),
+            (Some(" 16 "), 16),
+            (Some("32"), 32),
+            (Some("512"), 256),
+            (Some("18446744073709551615"), 256),
+            (Some("invalid"), 64),
+            (Some("-16"), 64),
+        ] {
+            assert_eq!(parse_keep_budget(raw), mib << 20, "{raw:?}");
+        }
+    }
+
+    fn reserved() -> Kept {
+        let mut k = Kept::new();
+        k.reserve(0x10000, 0x10000 + 64 * PAGE);
+        k
+    }
+
+    #[test]
+    fn kept_ranges_split_and_age() {
+        let mut k = Kept::new();
+        k.keep(0x1000, 0x5000);
+        k.keep(0x8000, 0x9000);
+        assert_eq!(k.bytes, 0x5000);
+        k.take(0x2000, 0x3000);
+        assert_eq!(k.bytes, 0x4000);
+        assert_eq!(k.oldest(), Some((0x1000, 0x2000)));
+        assert_eq!(k.oldest(), Some((0x3000, 0x5000)));
+        assert_eq!(k.oldest(), Some((0x8000, 0x9000)));
+        assert_eq!((k.oldest(), k.bytes), (None, 0));
+        k.keep(0x1000, 0x3000);
+        k.keep(0x2000, 0x4000);
+        assert_eq!(k.bytes, 0x3000);
+        assert_eq!(k.oldest(), Some((0x1000, 0x2000)));
+    }
+
+    #[test]
+    fn committed_pages_serve_an_allocation_again() {
+        let mut k = reserved();
+        let (a, b) = (0x10000 + 4 * PAGE, 0x10000 + 8 * PAGE);
+        assert!(!k.all(a, b));
+        k.mark(a, b, true);
+        k.keep(a, b);
+        k.take(a, b);
+        assert_eq!(k.bytes, 0);
+        assert!(k.all(a, b));
+        assert!(!k.all(a, b + PAGE));
+        assert!(!k.all(0x1000, 0x3000));
+    }
+
+    #[test]
+    fn past_the_budget_the_oldest_are_let_go() {
+        let mut k = reserved();
+        let page = |n: usize| 0x10000 + n * PAGE;
+        for n in [0, 2, 4] {
+            k.mark(page(n), page(n + 2), true);
+            k.keep(page(n), page(n + 2));
+        }
+        let none = BTreeMap::new();
+        assert_eq!(k.trim(6 * PAGE, &none), (vec![], 0));
+        assert_eq!(k.trim(4 * PAGE, &none), (vec![(page(0), page(2))], 0));
+        assert_eq!(k.bytes, 4 * PAGE);
+        assert!(!k.all(page(0), page(2)));
+        assert!(k.all(page(2), page(6)));
+        let live = BTreeMap::from([(page(3), LiveRange { len: 16, generation: 0, credited: 0 })]);
+        assert_eq!(k.trim(0, &live), (vec![(page(4), page(6))], 1));
+        assert_eq!(k.bytes, 0);
+        assert!(k.all(page(2), page(4)));
+    }
+
+    #[test]
+    fn stale_commit_cannot_credit_an_address_reused_after_a_failed_commit() {
+        let counters = [const { AtomicU64::new(0) }; 8];
+        let state = Mutex::new(Live { ranges: BTreeMap::new(), next: 0, kept: reserved() });
+        let at = 0x12000;
+        let old = state.lock().unwrap().add(at, 64, &counters);
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                let mut state = state.lock().unwrap();
+                assert!(!state.credit(at, old, PAGE as u64, &counters));
+            });
+            let mut state = state.lock().unwrap();
+            let reused = state.add(at, 64, &counters);
+            assert!(state.credit(at, reused, PAGE as u64, &counters));
+            drop(state);
+            barrier.wait();
+        });
+        assert_eq!(counters[0].load(Relaxed), PAGE as u64);
+        assert_eq!(counters[1].load(Relaxed), PAGE as u64);
+    }
+
+    #[test]
+    fn concurrent_first_touches_commit_reserved_pages_without_live_metadata() {
+        use windows_sys::Win32::System::Memory::{MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE};
+        const PAGES: usize = 64;
+        // SAFETY: the test owns this reservation until all threads join.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), PAGES * PAGE, MEM_RESERVE, PAGE_READWRITE) } as usize;
+        assert_ne!(base, 0);
+        struct Reservation(usize);
+        impl Drop for Reservation {
+            fn drop(&mut self) {
+                // SAFETY: the reservation belongs to this test.
+                unsafe { VirtualFree(self.0 as *mut _, 0, MEM_RELEASE) };
+            }
+        }
+        let _reservation = Reservation(base);
+        std::thread::scope(|scope| {
+            for worker in 0..8 {
+                scope.spawn(move || {
+                    for page in (0..PAGES).cycle().take(PAGES * 4) {
+                        let address = base + page * PAGE;
+                        assert!(commit_fault_page(address, PAGE_READWRITE));
+                        // SAFETY: the page was committed and each worker owns
+                        // a distinct byte, even when the commits overlap.
+                        unsafe { ((address + worker) as *mut u8).write((worker + 1) as u8) };
+                    }
+                });
+            }
+        });
+        for page in 0..PAGES {
+            // SAFETY: each byte was initialized before the threads joined.
+            let bytes = unsafe { std::slice::from_raw_parts((base + page * PAGE) as *const u8, 8) };
+            assert_eq!(bytes, &[1, 2, 3, 4, 5, 6, 7, 8]);
+        }
+    }
 }

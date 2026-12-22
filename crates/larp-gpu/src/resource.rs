@@ -1492,6 +1492,22 @@ fn current_target(
     Some((this, Some(entry.clone())))
 }
 
+/// Whether `texture` is the host copy of the title texture the host writes
+/// at `address`. Makes none, and waits for none being made.
+pub(crate) fn written_is(address: u64, texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource) -> bool {
+    let pin; // Dropped outside TARGETS_AT, as in `cast_at`.
+    let is = {
+        // Under the table's lock to the end: a texture leaves it before it
+        // is freed.
+        let targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((this, placed)) = current_target(&targets, address) else { return false };
+        pin = placed;
+        resource(this).host.made.get().is_some_and(|m| m.0.texture == *texture)
+    };
+    drop(pin);
+    is
+}
+
 /// For `this`, a texture made for a view the title placed in memory
 /// ([`texture_at`]): the title texture the host writes that lies in the
 /// same memory, if there is one of the same size, levels and layers with

@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use larp_gpu::overlay;
 use larp_overlay::{SettingsView, Vram, settings::{Status, Target}};
 
-use super::{Opt, State, zh};
+use super::{Opt, State, pt, zh};
 use catalog::{Item, Tab};
 use controls::Id;
 pub use input::{input, input_with_keys};
@@ -203,7 +203,14 @@ fn option<'a>(s: &'a State, key: &str) -> Option<&'a Opt> {
     s.opts.iter().find(|o| o.def.key == key)
 }
 
-/// `en`, or its Chinese with the menu in Chinese ([`zh::ui`]).
+/// `en`, or its Chinese or Portuguese with the menu in that language
+/// ([`zh::ui`], [`pt::ui`]).
 fn tr(en: &'static str) -> &'static str {
-    if zh::enabled() { zh::ui(en).unwrap_or(en) } else { en }
+    if zh::enabled() {
+        zh::ui(en).unwrap_or(en)
+    } else if pt::enabled() {
+        pt::ui(en).unwrap_or(en)
+    } else {
+        en
+    }
 }

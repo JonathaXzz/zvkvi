@@ -47,6 +47,9 @@ opus-pure = "0.2.4"
 # The `larp` binary's global allocator (MIT; Microsoft's mimalloc, built
 # from C++ source with the host compiler, no malloc override).
 mimalloc = { version = "0.1.52", default-features = false }
+# BCPack decoding with less CPU (MIT OR Apache-2.0), as VODKA (vodka#470)
+# and PengVIn use it; larp-formats falls back to its own decoder.
+fast-bcpack = "=0.2.0"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

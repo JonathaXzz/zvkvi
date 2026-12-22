@@ -13,6 +13,7 @@ mod hooks;
 mod inspect;
 mod mips;
 mod mods;
+mod pengvi;
 mod pieces;
 mod rain;
 mod record_room;
@@ -20,6 +21,7 @@ mod run;
 mod shader;
 mod subrender;
 mod translate;
+mod vulkan;
 mod weather;
 
 use std::path::PathBuf;
@@ -80,9 +82,9 @@ static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
 
 #[derive(Parser)]
 #[command(
-    name = "vodka",
+    name = "ZvkVI-Motor",
     version,
-    about = "VODKA — Run an Xbox Series title natively on Windows"
+    about = "ZvkVI by jmxzvk — Xbox Series title on Windows, AMD Radeon only (based on VODKA-RDNA, GPL-3.0)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -218,12 +220,14 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     tune_allocator();
     larp_core::logging::init();
+    // ZvkVI: before anything binds d3d12.dll or dxgi.dll (delay-loaded).
+    vulkan::preload();
     larp_loader::report_crashes();
     if let Some(crash_log) = std::env::var_os("LARP_CRASH_LOG").filter(|v| !v.is_empty()) {
         larp_loader::log_crashes_to(PathBuf::from(crash_log));
     }
     // Logs the whole marker so link-time optimisation cannot drop its text.
-    tracing::info!(build = std::hint::black_box(BUILD_ID), "vodka build");
+    tracing::info!(build = std::hint::black_box(BUILD_ID), "zvkvi build");
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
     let cli = Cli::parse();

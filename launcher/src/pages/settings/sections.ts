@@ -10,11 +10,11 @@ export const parents: Partial<Record<SettingsTab, SettingsTab>> = {
 export type Group = [string, string[]]
 export const groups: Partial<Record<SettingsTab, Group[]>> = {
   graphics: [
-    ['Preset', ['graphicsPreset', 'preset', 'console']],
+    ['Preset', ['graphicsPreset', 'preset', 'console', 'graphicsApi']],
     ['Image quality', ['upscaler', 'fsr_version', 'upscaler_mode', 'upscaler_sharpener', 'upscaler_sharpening', 'ray_reconstruction']],
     ['Frame generation', ['frame_generation', 'frame_generator', 'useMfgUnlocker']],
     ['Input delay', ['reflex', 'anti_lag', 'frame_warp']],
-    ['Detail', ['texture_detail', 'draw_scale', 'crowd_density', 'traffic_density']],
+    ['Detail', ['texture_detail', 'giFineGrid', 'draw_scale', 'crowd_density', 'traffic_density']],
     ['Effects', ['motion_blur', 'depth_of_field', 'vignette', 'aim_vignette', 'dark_edges', 'heat_haze']],
     ['Neural rendering', ['neural_rendering', 'neural_rendering_scale', 'neural_reuse', 'neuralModel', 'neural_style', 'neural_intensity', 'neural_local_structure', 'neural_local_tone', 'neural_auto_mask', 'neural_skin_structure', 'neuralReset']],
   ],
@@ -24,6 +24,7 @@ export const groups: Partial<Record<SettingsTab, Group[]>> = {
     ['Overlays', ['perfOverlay', 'panel_scale', 'perf_alerts', 'panel_position', 'menu_scale', 'overlay_opacity', 'hidePipelineBanner', 'overlayLanguage']],
   ],
   controls: [
+    ['Devices', ['inputMode']],
     ['Mouse', ['nativeAim', 'aimSensitivity', 'sensitivity', 'invertY', 'menuMouse', 'wheelWeaponSwitch']],
     ['Keyboard', ['keybinds', 'prompts', 'nativeActions', 'autoPadLayout', 'keyboardDriving', 'vehicleAutoCenter', 'sprintMode']],
     ['Controller', ['swap_face_buttons', 'dsInput', 'dsTriggers', 'dsTriggerStrength', 'dsHaptics', 'dsLightbar', 'left_stick_sensitivity', 'left_stick_curve', 'right_stick_sensitivity', 'right_stick_curve']],
@@ -36,7 +37,7 @@ export const groups: Partial<Record<SettingsTab, Group[]>> = {
   ],
   launcher: [
     ['Appearance', ['language', 'uiScale', 'theme', 'palette']],
-    ['Behavior', ['autoMinimize', 'autoRuntimes', 'rememberWindowState', 'desktopShortcut', 'version']],
+    ['Behavior', ['autoMinimize', 'discordPresence', 'autoRuntimes', 'rememberWindowState', 'desktopShortcut', 'version']],
     ['Folders', ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings']],
   ],
   advanced: [

@@ -52,7 +52,25 @@ const RECORD: usize = 32;
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
 /// diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 78] = [
+const RUNTIME_ONLY: [&str; 91] = [
+    // ZvkVI: waits, reads, a wait before the distant windows' draws and the
+    // title's own quality table; no pipeline's description follows from them.
+    "LARP_FRAME_WAITABLE_TIMER",
+    // Fixes of the title's own code (`apps/larp` `pengvi`).
+    "LARP_PENGVI_FIXES",
+    // Pages kept of the title's write-combined heap, and timestamps taken for the log.
+    "LARP_WC_KEEP",
+    "LARP_CARD_LOOK",
+    // How often the title's own heaps are looked at (`apps/larp` `pengvi`).
+    "LARP_HEAP_WATCH",
+    "LARP_WINDOW_FENCE",
+    "LARP_GI_FINE_GRID",
+    "LARP_TEX_UPGRADES_DEFAULT",
+    "LARP_DSTORAGE_BARRIER_PRIO",
+    "LARP_DSTORAGE_STORE_ZLIB",
+    "LARP_DSTORAGE_ZLIB_GB",
+    "LARP_DSTORAGE_WRITE_MB_S",
+    "LARP_DSTORAGE_BUFFERED",
     // The wait after ray-tracing structure builds (`crate::rt`): recording only.
     "LARP_RT_SCOPED_BARRIERS",
     // Structure copy waits (`crate::barriers::rtas_copy_barrier`): recording only.
@@ -778,7 +796,7 @@ mod tests {
             "LARP_PIPELINE_WAIT_MS", "LARP_PIPELINE_HOLD_PRIORITY", "LARP_WORKER_STACK_MB", "LARP_LOG",
             "LARP_LOG_FILE", "LARP_CARD_TIMES", "LARP_WARM_MANIFEST", "LARP_HIDE_PIPELINE_BANNER",
             "LARP_FG_PACING", "LARP_HDR_PAPER_WHITE", "LARP_HDR_MAX_NITS", "LARP_HDR_REFRESH",
-            "LARP_GAME_LANGUAGE", "LARP_WEATHER_FIX", "LARP_RAIN_FIX", "LARP_VSYNC", "LARP_TEARING", "larp_log", "PATH", "LARPX",
+            "LARP_GAME_LANGUAGE", "LARP_WEATHER_FIX", "LARP_RAIN_FIX", "LARP_GI_FINE_GRID", "LARP_DSTORAGE_ZLIB_GB", "LARP_VSYNC", "LARP_TEARING", "larp_log", "PATH", "LARPX",
             "LARP_SHADER_REPLACE", "VKD3D_CONFIG", "LARP_PRELOADX", "Larp_Pipeline_Blobs",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));

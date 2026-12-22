@@ -1,7 +1,8 @@
 //! Where the card's time goes: as zones in the profiler (builds that are
 //! its client, `larp_tracy::ON`), and in any build with
 //! `LARP_CARD_TIMES` set as sums by what ran, printed with the frame
-//! line ([`report`]). Nothing otherwise.
+//! line ([`report`]). In every other run the profiler's marks are taken
+//! for a few seconds of every half minute ([`crate::cardlook`]).
 //!
 //! A host list recorded while a profiler is connected, or with the sums
 //! on, takes a timestamp
@@ -87,7 +88,7 @@
 use crate::host::HostList;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_READBACK, D3D12_QUERY_HEAP_DESC,
@@ -119,10 +120,16 @@ fn times_init(on: &OnceLock<bool>) -> bool {
     *on.get_or_init(|| std::env::var("LARP_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0"))
 }
 
-/// Whether lists take timestamps at all in this run.
+/// Whether lists take timestamps at all in this run (so far).
 #[inline(always)]
 fn on() -> bool {
-    larp_tracy::ON || times()
+    larp_tracy::ON || times() || crate::cardlook::ever()
+}
+
+/// Whether a list that has none yet takes timestamps now.
+#[inline(always)]
+fn taking() -> bool {
+    larp_tracy::ON || times() || crate::cardlook::taking()
 }
 
 /// Whether a draw is marked by its pipeline and not by its targets.
@@ -133,8 +140,14 @@ pub(crate) fn draws_by_pipeline() -> bool {
 
 /// Marks a list keeps: one timestamp each and one at the close. By
 /// pipeline a list marks far more often than for the profiler's zones.
+///
+/// Without the sums on it was 255, which the city's lists outgrow: the
+/// title resolves the rays' hits by some 800 programs, one for each
+/// material. What a full list ran behind its last mark went under that
+/// mark's program, which then read as a material of 5 ms. 2047 marks still
+/// fit the 64 KiB a read-back buffer takes at the least ([`stamps`]).
 fn limit() -> usize {
-    if times() { 4095 } else { 255 }
+    if times() { 4095 } else { 2047 }
 }
 
 /// Marks not taken since the last report because their list was full.
@@ -150,6 +163,8 @@ static FRAMES: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn frame() {
     if times() {
         FRAMES.fetch_add(1, Ordering::Relaxed);
+    } else {
+        crate::cardlook::frame();
     }
 }
 
@@ -183,6 +198,8 @@ struct Stamps {
 struct Mark {
     scope: Option<&'static str>,
     name: Cow<'static, str>,
+    /// Barrier calls recorded between it and the next one ([`waited`]).
+    waits: u32,
 }
 
 #[derive(Default)]
@@ -191,8 +208,12 @@ struct Marks {
     /// Mark `i` is at timestamp `i`.
     marks: Vec<Mark>,
     /// Whether this recording takes timestamps: a profiler was connected
-    /// at its first mark.
+    /// at its first mark, or a look on ([`crate::cardlook`]).
     on: bool,
+    /// The frame it was in at its first mark ([`crate::cardlook::number`]).
+    frame: u32,
+    /// Marks it had no room for ([`limit`]): their work is under the last one.
+    missed: u32,
     /// Timestamps the close copied out (0: none): one for each mark and
     /// the close's.
     closed: usize,
@@ -209,6 +230,8 @@ unsafe impl Send for Marks {}
 pub(crate) struct OnList {
     /// What the last mark was for (0: none since the reset).
     key: AtomicU64,
+    /// Barrier calls since the last mark ([`waited`]).
+    waits: AtomicU32,
     marks: Mutex<Marks>,
 }
 
@@ -219,13 +242,15 @@ impl OnList {
 
     /// For a list taken into use again.
     pub(crate) fn reset(&self) {
-        if !on() {
+        // (No mark since the last one: nothing to clear.)
+        if self.key.load(Ordering::Relaxed) == 0 {
             return;
         }
         self.key.store(0, Ordering::Relaxed);
+        self.waits.store(0, Ordering::Relaxed);
         let mut m = self.marks();
         m.marks.clear();
-        (m.on, m.closed, m.probed) = (false, 0, false);
+        (m.on, m.closed, m.probed, m.missed) = (false, 0, false, 0);
     }
 }
 
@@ -273,9 +298,16 @@ pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'stati
     if !on() {
         return;
     }
+    // A recording that has marks goes on taking them to its close, whether
+    // or not the look that began them is over: its last kind of work would
+    // seem to run to the end else.
+    let last = list.zones.key.load(Ordering::Relaxed);
+    if last == 0 && !taking() {
+        return;
+    }
     let scope = SCOPE.get();
     let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
-    if list.zones.key.load(Ordering::Relaxed) != key {
+    if last != key {
         marked(&list.list, &list.zones, key, scope, name());
     }
 }
@@ -284,6 +316,16 @@ pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'stati
 #[inline(always)]
 pub(crate) fn own(list: &HostList, name: &'static str) {
     mark(list, name.as_ptr() as u64, || Cow::Borrowed(name));
+}
+
+/// A barrier call is recorded into `list`: counted for the kind of work it
+/// stands behind. Work that waits for the work before it leaves the card
+/// part empty at each step, which no program's own cost shows.
+#[inline(always)]
+pub(crate) fn waited(list: &HostList) {
+    if on() && list.zones.key.load(Ordering::Relaxed) != 0 {
+        list.zones.waits.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// A mark of `zones`, the marks of `list`, open.
@@ -297,7 +339,11 @@ fn marked(
     zones.key.store(key, Ordering::Relaxed);
     let mut m = zones.marks();
     if m.marks.is_empty() {
-        m.on = times() || larp_tracy::connected();
+        m.on = times() || larp_tracy::connected() || crate::cardlook::taking();
+        m.frame = crate::cardlook::number();
+        if m.on && m.stamps.is_none() && !times() && !larp_tracy::connected() {
+            m.on = crate::cardlook::may_make();
+        }
         if m.on && m.stamps.is_none() {
             m.stamps = stamps(limit() as u32 + 2);
             m.on = m.stamps.is_some();
@@ -308,14 +354,19 @@ fn marked(
     }
     if m.marks.len() == limit() {
         FULL.fetch_add(1, Ordering::Relaxed);
+        m.missed += 1;
         return;
+    }
+    let waits = zones.waits.swap(0, Ordering::Relaxed);
+    if let Some(last) = m.marks.last_mut() {
+        last.waits = waits;
     }
     let at = m.marks.len() as u32;
     if let Some(stamps) = &m.stamps {
         // SAFETY: an open list and its own heap.
         unsafe { list.EndQuery(&stamps.heap, D3D12_QUERY_TYPE_TIMESTAMP, at) };
     }
-    m.marks.push(Mark { scope, name });
+    m.marks.push(Mark { scope, name, waits: 0 });
 }
 
 /// At the close of `list`, behind everything recorded into it: the last
@@ -333,6 +384,10 @@ fn close_on(list: &ID3D12GraphicsCommandList, zones: &OnList) {
     let count = m.marks.len() as u32;
     if !m.on || count == 0 {
         return;
+    }
+    let waits = zones.waits.swap(0, Ordering::Relaxed);
+    if let Some(last) = m.marks.last_mut() {
+        last.waits = waits;
     }
     let Some(stamps) = &m.stamps else {
         return;
@@ -405,13 +460,16 @@ static SPARE: Mutex<Vec<Layer>> = Mutex::new(Vec::new());
 /// goes to the graphics queue at once, ahead of the submission's lists;
 /// else it runs among them. [`layer_close`] takes its last.
 pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'static str) {
-    if !on() || !(times() || larp_tracy::connected()) {
+    if !on() || !(times() || larp_tracy::connected() || crate::cardlook::taking()) {
         return;
     }
     let spare = SPARE.lock().unwrap_or_else(|e| e.into_inner()).pop();
     let mut layer = match spare {
         Some(layer) => layer,
         None => {
+            if !times() && !larp_tracy::connected() && !crate::cardlook::may_make() {
+                return;
+            }
             // One mark, the close's, and a measured read-back's.
             let Some(stamps) = stamps(3) else {
                 return;
@@ -687,6 +745,8 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
             sent,
             last: m.marks[m.marks.len() - 1].name.clone(),
         });
+    } else {
+        crate::cardlook::landed(queue, m.frame, m.missed, m.marks.iter().map(|m| (m.name.as_ref(), m.waits)), &t[..m.closed]);
     }
     if !larp_tracy::ON || !larp_tracy::connected() {
         return;
@@ -985,6 +1045,13 @@ const DRAWS: &str = "draws: ";
 pub(crate) fn pipeline(p: &crate::pipeline::host::HostPipeline) -> Cow<'static, str> {
     Cow::Borrowed(p.card_name.get_or_init(|| {
         let programs: Vec<Cow<'static, str>> = p.stages.iter().map(|s| program(s.shader.stage, &s.shader.hash)).collect();
+        // A dispatch's program with the title's own name for it, where the
+        // report adds up what goes by the same one (`crate::cardlook`).
+        if p.compute
+            && let ([program], Some(family)) = (&programs[..], p.stages.first().and_then(|s| s.shader.family.as_deref()))
+        {
+            return Box::leak(crate::cardlook::of_family(program, family).into_boxed_str());
+        }
         let text = match (p.compute, programs.is_empty()) {
             (true, true) => "dispatches".to_owned(),
             (true, false) => programs.join(" + "),

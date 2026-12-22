@@ -178,6 +178,8 @@ fn info(s: &State, item: Item) -> Info {
             if let (Some((text, _)), Some(var)) = (&opt.env, opt.def.env) {
                 let about = if zh::enabled() {
                     format!("{} 已被环境变量 {var}={text} 锁定，settings.ini 中的值不会生效。", words.about)
+                } else if pt::enabled() {
+                    format!("{} Travado por {var}={text} no ambiente; o valor do arquivo não é usado.", words.about)
                 } else {
                     format!("{} Fixed by {var}={text} in the environment; the file's value is not used.", words.about)
                 };

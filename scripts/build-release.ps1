@@ -281,8 +281,8 @@ $subfolders = @{
 }
 $copies = [ordered]@{
     'LICENSE' = 'LICENSE'
-    'README.md' = 'README.md'
-    'README.zh-CN.md' = 'README.zh-CN.md'
+    'README.md' = 'docs/README-vodka-rdna.md'
+    'README.zh-CN.md' = 'docs/README-vodka-rdna.zh-CN.md'
     'play.ps1' = 'scripts\play.ps1'
     'test-route.ps1' = 'scripts\test-route.ps1'
     'CHANGELOG.md' = 'CHANGELOG.md'

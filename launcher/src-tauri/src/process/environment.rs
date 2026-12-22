@@ -98,6 +98,7 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_ASYNC_COMPUTE",
     "LARP_WEATHER_FIX",
     "LARP_RAIN_FIX",
+    "LARP_GI_FINE_GRID",
     "LARP_DS_TRIGGERS",
     "LARP_DS_HAPTICS",
     "LARP_DS_TRIGGER_STRENGTH",
@@ -286,7 +287,7 @@ fn build_for_adapter(
         );
         #[cfg(windows)]
         anyhow::bail!(
-            "Missing 'shader-replace' folder next to vodka.exe ({}). Extract the full vodka-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
+            "Missing 'shader-replace' folder next to ZvkVI-Motor.exe ({}). Extract the full vodka-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
             root.join("shader-replace").display()
         );
     };
@@ -359,12 +360,22 @@ fn build_for_adapter(
             child.env("LARP_MNK_BINDINGS", bindings);
         }
         child.env("LARP_OVERLAY_THEME", overlay_theme_env(&config.theme));
-        // The F9/F10 language: chosen, else the launcher's when it is Chinese.
+        // The F9/F10 language: chosen, else the launcher's (or, on Auto, the
+        // system's) when the overlays have it: Chinese, or Portuguese (ZvkVI).
         let overlay = &config.launch.overlay_language;
         if !overlay.is_empty() && overlay != "auto" {
             child.env("LARP_OVERLAY_LANG", overlay);
-        } else if config.language.len() >= 2 && config.language[..2].eq_ignore_ascii_case("zh") {
-            child.env("LARP_OVERLAY_LANG", &config.language);
+        } else {
+            let launcher = if config.language.is_empty() || config.language == "auto" {
+                crate::config::system_language().unwrap_or_default()
+            } else {
+                config.language.clone()
+            };
+            if launcher.len() >= 2
+                && (launcher[..2].eq_ignore_ascii_case("zh") || launcher[..2].eq_ignore_ascii_case("pt"))
+            {
+                child.env("LARP_OVERLAY_LANG", &launcher);
+            }
         }
     }
 
@@ -582,6 +593,10 @@ fn build_for_adapter(
     } else {
         child.env_remove("LARP_RAIN_FIX");
     }
+    // On in the engine unless told (`crate::hooks::gi_lighting_grid` there).
+    if !launch.gi_fine_grid {
+        child.env("LARP_GI_FINE_GRID", "0");
+    }
     // DualSense: left unset when on, so they turn on only while a PlayStation
     // pad is connected (`1` would force the PS5 rumble curve on Xbox pads too).
     if !launch.ds_triggers {
@@ -604,6 +619,20 @@ fn build_for_adapter(
     }
     if let Some(cap) = launch.dstorage_cache_gb {
         child.env("LARP_DSTORAGE_CACHE_GB", cap.to_string());
+    }
+    // ZvkVI: the experimental Vulkan route (`apps/larp/src/vulkan.rs`). The
+    // core falls back to Direct3D 12 by itself when its `vulkan` folder is
+    // incomplete.
+    if launch.graphics_api == "vulkan" {
+        child.env("ZVKVI_GRAPHICS_API", "vulkan");
+    } else {
+        child.env_remove("ZVKVI_GRAPHICS_API");
+    }
+    // ZvkVI: one kind of device only (`larp_hle::modules::gameinput::input_mode`).
+    if matches!(launch.input_mode.as_str(), "kbm" | "pad") {
+        child.env("ZVKVI_INPUT_MODE", &launch.input_mode);
+    } else {
+        child.env_remove("ZVKVI_INPUT_MODE");
     }
 
     // RX 9000 (RDNA 4): the memory tuning on by default
@@ -674,7 +703,7 @@ mod sdl_switch_tests {
         let mut config = Config {
             paths: config::Paths {
                 game_dir: game,
-                larp_exe: root.join("vodka.exe"),
+                larp_exe: root.join("ZvkVI-Motor.exe"),
                 data_dir: temp.path().join("data"),
                 cache_dir: temp.path().join("cache"),
                 ..Default::default()

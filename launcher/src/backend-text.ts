@@ -1,4 +1,4 @@
-import { getLanguage, t } from './i18n'
+import { brand, getLanguage, lookup, t } from './i18n'
 
 // The native launcher sends these formatted status strings over IPC. Localize
 // known messages for display only; the diagnostic log still receives the original.
@@ -54,6 +54,23 @@ const formattedMessages: readonly [RegExp, string][] = [
   [/^Cannot replace (.+)\. The active saves must be a regular directory\.$/, 'Cannot replace {0}. The active saves must be a regular directory.'],
   [/^Imported (\d+) save files\./, 'Imported {0} save files.'],
   [/ Your previous VODKA saves were kept in (.+)\.$/, ' Your previous VODKA saves were kept in {0}.'],
+  // ZvkVI: System → PC recommendations (`pcsetup/rdna.rs`): AMD driver, Defender and cache drive.
+  [/^Adrenalin (\S+) \(meets required (\S+)\+\)\.$/, 'Adrenalin {0} (meets required {1}+).'],
+  [/^Adrenalin (\S+) is older than required (\S+)\. Update to the latest AMD Adrenalin driver to launch the game\.$/, 'Adrenalin {0} is older than required {1}. Update to the latest AMD Adrenalin driver to launch the game.'],
+  [/^Could not verify AMD Adrenalin driver version \(required: (\S+)\+\)\. Install the latest AMD Adrenalin driver to launch the game\.$/, 'Could not verify AMD Adrenalin driver version (required: {0}+). Install the latest AMD Adrenalin driver to launch the game.'],
+  [/^Excluded from real-time scanning: (.+)\.$/, 'Excluded from real-time scanning: {0}.'],
+  [/^Real-time scanning of ~84,000 cache files slows shader compilation\. Not excluded yet: (.+)\.$/, 'Real-time scanning of ~84,000 cache files slows shader compilation. Not excluded yet: {0}.'],
+  [/^Excluded via VODKA launcher: (.+)\.$/, 'Excluded via VODKA launcher: {0}.'],
+  [/^Real-time scanning of ~84,000 cache files slows shader compilation\. Add exclusions for: (.+)\.$/, 'Real-time scanning of ~84,000 cache files slows shader compilation. Add exclusions for: {0}.'],
+  [/^Added Windows Defender exclusions for: (.+)\.$/, 'Added Windows Defender exclusions for: {0}.'],
+  [/^Could not detect storage type for (.+?)\. Place the shader cache on an NVMe SSD for fastest compilation\.$/, 'Could not detect storage type for {0}. Place the shader cache on an NVMe SSD for fastest compilation.'],
+  [/^(.+) is an NVMe SSD — ideal for compiling and loading ~84,000 shader cache files\.$/, '{0} is an NVMe SSD — ideal for compiling and loading ~84,000 shader cache files.'],
+  [/^(.+) is an SSD \(no NVMe SSD detected on this PC\)\.$/, '{0} is an SSD (no NVMe SSD detected on this PC).'],
+  [/^(.+) is a (\S+) SSD\. Moving the shader cache to an NVMe SSD \((.+)\) speeds up compiling ~84,000 cache files\.$/, '{0} is a {1} SSD. Moving the shader cache to an NVMe SSD ({2}) speeds up compiling ~84,000 cache files.'],
+  // The mechanical-drive message ends with one of the two hints below; each part is translated on its own.
+  [/^(.+) is a mechanical HDD, which makes shader compilation very slow\. /, '{0} is a mechanical HDD, which makes shader compilation very slow. '],
+  [/Move the shader cache to an NVMe SSD \((.+)\)\.$/, 'Move the shader cache to an NVMe SSD ({0}).'],
+  [/Move the shader cache to an SSD or NVMe SSD\.$/, 'Move the shader cache to an SSD or NVMe SSD.'],
 ]
 
 export function backendText(source: string): string {
@@ -66,8 +83,8 @@ export function backendText(source: string): string {
   if (conflict) return t('The selected core differs from this installation. Select {0}.', conflict[1])
   const script = /^Missing or linked launcher script: (.+)$/.exec(source)
   if (script) return t('Missing or linked launcher script: {0}', script[1])
-  const incomplete = /^Incomplete bundled shader pack \((\d+) missing\) in (.+)\. This is the shader-replace folder next to the selected vodka\.exe: .*Missing files: (.+)$/.exec(source)
-  if (incomplete) return t('Incomplete bundled shader pack ({0} missing) in {1}. Restore the matching pack or select the new vodka.exe in Settings → Launcher → Folders → VODKA core. Missing files: {2}', incomplete[1], incomplete[2], incomplete[3])
+  const incomplete = /^Incomplete bundled shader pack \((\d+) missing\) in (.+)\. This is the shader-replace folder next to the selected ZvkVI-Motor\.exe: .*Missing files: (.+)$/.exec(source)
+  if (incomplete) return t('Incomplete bundled shader pack ({0} missing) in {1}. Restore the matching pack or select the new ZvkVI-Motor.exe in Settings → Launcher → Folders → VODKA core. Missing files: {2}', incomplete[1], incomplete[2], incomplete[3])
   const foreign = /^Warning: found (\d+) foreign file\(s\) in shader-replace(.*?)\. Foreign shader packs .*Open System → Health → Remove foreign shaders to clean it\.$/.exec(source)
   if (foreign) return t('Warning: found {0} foreign file(s) in shader-replace{1}. Foreign shader packs can cause missing pipelines or a black 3D world. Open System → Health → Remove foreign shaders to clean it.', foreign[1], foreign[2])
   const memory = /^RAM (.+?), swap (.+?), free cache space (.+)$/.exec(source)
@@ -75,9 +92,9 @@ export function backendText(source: string): string {
   const gpu = /^(\d+) adapter\(s\): (.+)\. Guest selection unverified\.$/.exec(source)
   if (gpu) return t('{0} adapter(s): {1}. Guest selection unverified.', gpu[1], gpu[2])
   // The expected directory can contain parentheses and is only shown here.
-  const missingShaders = /^Missing 'shader-replace' folder next to vodka\.exe \((.+)\)\. Extract the full vodka-win64\.zip archive \(including the shader-replace folder\) into one folder, not just the \.exe files\.$/.exec(source)
+  const missingShaders = /^Missing 'shader-replace' folder next to ZvkVI-Motor\.exe \((.+)\)\. Extract the full vodka-win64\.zip archive \(including the shader-replace folder\) into one folder, not just the \.exe files\.$/.exec(source)
   if (missingShaders) {
-    return t('Missing shader-replace folder next to vodka.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.') + ' (' + missingShaders[1] + ')'
+    return t('Missing shader-replace folder next to ZvkVI-Motor.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.') + ' (' + missingShaders[1] + ')'
   }
   const singleKey = /^([A-Za-z0-9_]+) accepts only one key\. Remove extra bindings before saving\.$/.exec(source)
   if (singleKey) return t('{0}: {1}', singleKey[1], t('Keep only one key for this action.'))
@@ -92,7 +109,11 @@ export function backendText(source: string): string {
     const reason = download[3] ? t('HTTP error {0}.', download[3]) : t(download[2])
     return t('Could not download {0}. {1}', download[1], reason)
   }
-  let text = t(source)
+  // A whole message the catalog knows gets ZvkVI's name. The patterns match
+  // the backend's own wording (its paths untouched), and their templates get
+  // the name through t().
+  const known = lookup(source)
+  let text = known === source ? source : brand(known)
   for (const [pattern, template] of formattedMessages) {
     text = text.replace(pattern, (_full, ...args: unknown[]) => {
       const values = args.slice(0, -2).map(String)

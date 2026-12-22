@@ -5,13 +5,19 @@ mod budget;
 mod config;
 mod cpu;
 mod diagnostics;
+mod discord;
 mod first_run;
+#[cfg(windows)]
+mod packaged_guard;
 mod hardware;
+mod home;
 mod instance;
 mod mods;
 mod nr;
 mod pcsetup;
 mod platform;
+mod playtime;
+mod ports;
 mod presets;
 mod process;
 mod profiles;
@@ -22,6 +28,7 @@ mod save_import;
 mod settings;
 mod shortcut;
 mod updater;
+mod vulkan;
 mod window_state;
 
 #[cfg(test)]
@@ -383,7 +390,7 @@ fn updater_success_rejects_late_operations_and_cannot_be_thawed_by_a_retry() {
     let change = change_mod(&state, || -> Result<()> { panic!("changed mods") });
     assert_eq!(change.unwrap_err(), frozen);
     assert_eq!(guarded_pc_checks(&state, || ()).unwrap_err(), frozen);
-    let install = runtime_operation(&state, &state.base.join("vodka.exe"), false, |_| {
+    let install = runtime_operation(&state, &state.base.join("ZvkVI-Motor.exe"), false, |_| {
         panic!("installed")
     });
     assert_eq!(install.err().unwrap().to_string(), frozen);
@@ -395,7 +402,7 @@ fn updater_success_rejects_late_operations_and_cannot_be_thawed_by_a_retry() {
 fn automatic_runtime_install_only_reserves_the_installation() {
     let temp = tempfile::tempdir().unwrap();
     let state = Launcher::new(temp.path().to_owned());
-    let exe = state.base.join("vodka.exe");
+    let exe = state.base.join("ZvkVI-Motor.exe");
     fs::write(&exe, b"fixture").unwrap();
     runtime_operation(&state, &exe, true, |root| {
         assert!(begin_operation(&state, "busy").is_ok());
@@ -411,7 +418,7 @@ fn automatic_runtime_install_only_reserves_the_installation() {
 fn updater_runtime_install_keeps_operations_exclusive_and_settings_available() {
     let temp = tempfile::tempdir().unwrap();
     let state = Launcher::new(temp.path().to_owned());
-    let exe = state.base.join("vodka.exe");
+    let exe = state.base.join("ZvkVI-Motor.exe");
     fs::write(&exe, b"fixture").unwrap();
     runtime_operation(&state, &exe, false, |_| {
         assert!(!*state.settings_io.try_lock().unwrap());
@@ -875,8 +882,8 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The folder `vodka.exe` runs from (its runtimes, the MFG ini), or the
-/// launcher's own folder when vodka.exe is not chosen yet.
+/// The folder `ZvkVI-Motor.exe` runs from (its runtimes, the MFG ini), or the
+/// launcher's own folder when ZvkVI-Motor.exe is not chosen yet.
 fn runtime_root(state: &Launcher, config: &Config) -> PathBuf {
     process::runtime_dir(&config.paths.larp_exe).unwrap_or_else(|_| state.base.clone())
 }
@@ -1206,6 +1213,14 @@ fn main() {
         }
         return;
     }
+    // ZvkVI: opened from inside a packaged app (MSIX), Windows would keep
+    // the settings, play time and shaders in that app's folder, apart from
+    // the player's own: they seem to vanish when ZvkVI is next opened from
+    // its shortcut (19/12/2026).
+    #[cfg(windows)]
+    if !packaged_guard::confirm() {
+        return;
+    }
     #[cfg(all(target_os = "linux", not(test)))]
     if platform::lease::monitor_requested() {
         platform::lease::monitor().expect("Monitoring the runner lease");
@@ -1244,6 +1259,13 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             bootstrap,
+            playtime::playtime_stats,
+            ports::other_ports,
+            ports::empty_port_cache,
+            ports::open_port_launcher,
+            home::home_banner,
+            vulkan::vulkan_status,
+            vulkan::open_vulkan_folder,
             apply_graphics_preset,
             add_mods,
             remove_mod,
@@ -1312,7 +1334,7 @@ fn main() {
 
 // Preserve existing installations without selecting a developer-specific drive
 // on a new player's PC just because a folder happens to exist there.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 fn use_legacy_directory(dir: &Path, debug: bool) -> bool {
     dir.join("launcher-config.json").is_file() || (debug && dir.parent().is_some_and(Path::is_dir))
 }
@@ -1330,7 +1352,9 @@ fn release_only_reuses_an_existing_legacy_configuration() {
 }
 
 fn portable_directory(dir: &Path) -> bool {
-    dir.join("launcher-config.json").is_file() || dir.join("vodka-portable.txt").is_file()
+    dir.join("launcher-config.json").is_file()
+        || dir.join("vodka-portable.txt").is_file()
+        || dir.join("zvkvi-portable.txt").is_file()
 }
 
 #[test]

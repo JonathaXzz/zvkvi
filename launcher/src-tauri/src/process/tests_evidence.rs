@@ -524,7 +524,7 @@ fn breakpoint_hints_require_the_actual_game_fault_site() {
 fn crash_record_is_scoped_to_this_process_and_launch() {
     let log = format!(
         "unix time 17, process 42\nlarp: panic on thread \"worker\": os error 1455\n\
-         unix time 19, process 42\nlarp: unhandled exception 0xc000001d at vodka.exe+0x28589f\n{}\
+         unix time 19, process 42\nlarp: unhandled exception 0xc000001d at ZvkVI-Motor.exe+0x28589f\n{}\
          unix time 20, process 142\nlarp: host GPU failure: device removed\n",
         "  #1  other.dll+0x1\n".repeat(40)
     );
@@ -538,9 +538,9 @@ fn crash_record_is_scoped_to_this_process_and_launch() {
 #[test]
 fn illegal_instruction_only_reports_a_matching_site() {
     let code = Some(0xC000_001D_u32 as i32);
-    let tail = "larp: unhandled exception 0xc000001d at vodka.exe+0x28589f (code 07 85 e9)";
+    let tail = "larp: unhandled exception 0xc000001d at ZvkVI-Motor.exe+0x28589f (code 07 85 e9)";
     let message = diagnose_run(Kind::Play, code, None, tail);
-    assert!(message.contains("illegal instruction (0xC000001D) at vodka.exe+0x28589f"));
+    assert!(message.contains("illegal instruction (0xC000001D) at zvkvi-motor.exe+0x28589f"));
     assert!(!message.contains("07 85"));
     for invalid in [
         String::new(),

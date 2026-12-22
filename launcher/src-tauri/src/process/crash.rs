@@ -297,8 +297,8 @@ mod tests {
         let frames = [
             "nvwgf2umx.dll+0x460be7",
             "nvwgf2umx.dll+0x7c8bc7",
-            "vodka.exe+0x5e6b71",
-            "vodka.exe+0x5e5ab6",
+            "ZvkVI-Motor.exe+0x5e6b71",
+            "ZvkVI-Motor.exe+0x5e5ab6",
         ];
         lines.extend(
             frames
@@ -490,13 +490,14 @@ mod tests {
             FAST_FAIL,
             &[
                 DRIVER_AV,
-                "larp: unhandled exception 0xc0000409 at vodka.exe+0x10",
+                "larp: unhandled exception 0xc0000409 at ZvkVI-Motor.exe+0x10",
             ],
             None,
         );
         assert_eq!(
             (crash.exception_code, crash.faulting_module.as_deref()),
-            (None, Some("vodka.exe"))
+            // Module names are kept in lower case.
+            (None, Some("zvkvi-motor.exe"))
         );
     }
 

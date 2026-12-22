@@ -147,7 +147,7 @@ export function renderCustomEnv(): string {
     <div class="setting-row env-presets-row" data-row-key="customEnv">
       <div class="setting-info">
         <div class="setting-label-row"><span class="setting-label">${tx('Quick Diagnostic Presets')}</span></div>
-        <p class="setting-desc">${tx('Click to toggle common debugging and workaround flags passed to vodka.exe on launch.')}</p>
+        <p class="setting-desc">${tx('Click to toggle common debugging and workaround flags passed to ZvkVI-Motor.exe on launch.')}</p>
       </div>
       <div class="setting-control-cell env-preset-grid">${presets}</div>
     </div>

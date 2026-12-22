@@ -1901,9 +1901,9 @@ mod tests {
             valid_shader_entry_name(r"shader-replace\0123456789abcdef.compute.views").as_deref(),
             Some("0123456789abcdef.compute.views")
         );
-        assert!(valid_shader_entry_name("vodka.exe").is_none());
+        assert!(valid_shader_entry_name("ZvkVI-Motor.exe").is_none());
         assert!(valid_shader_entry_name("shader-replace/").is_none());
-        assert!(valid_shader_entry_name("shader-replace/../vodka.exe").is_none());
+        assert!(valid_shader_entry_name("shader-replace/../ZvkVI-Motor.exe").is_none());
         assert!(valid_shader_entry_name("shader-replace/sub/a.dxil").is_none());
         assert!(valid_shader_entry_name("shader-replace/.shader-pack-version").is_none());
     }
@@ -1962,7 +1962,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
 
         let z1 = make_zip(&[
-            ("vodka.exe", b"ignored"),
+            ("ZvkVI-Motor.exe", b"ignored"),
             ("shader-replace/aaaa.pixel.dxil", b"v1-a"),
             ("shader-replace/old.pixel.dxil", b"v1-old"),
         ]);
@@ -1982,7 +1982,7 @@ mod tests {
         );
         assert!(dir.join("aaaa.pixel.dxil").is_file());
         assert!(dir.join("old.pixel.dxil").is_file());
-        assert!(!dir.join("vodka.exe").exists());
+        assert!(!dir.join("ZvkVI-Motor.exe").exists());
         let st1 = status(root.path(), lookup("shaders").unwrap());
         assert!(st1.status == State::Verified);
         assert!(st1.title.contains("v0.7.0"));
@@ -2039,7 +2039,7 @@ mod tests {
             ("nr/vodka_nr.dll", b"dll"),
             ("nr/dlssnr_extract_model.exe", b"exe"),
             ("nr/licenses/a.txt", b"l"),
-            ("vodka.exe", b"ignored"),
+            ("ZvkVI-Motor.exe", b"ignored"),
         ]);
         let sha = hash(Cursor::new(&good), MAX_DOWNLOAD).unwrap();
         assert!(extract_nr(Cursor::new(&good), root.path(), Some(&"0".repeat(64))).is_err());
@@ -2049,12 +2049,12 @@ mod tests {
         );
         assert!(root.path().join("nr/vodka_nr.dll").is_file());
         assert!(root.path().join("nr/licenses/a.txt").is_file());
-        assert!(!root.path().join("vodka.exe").exists());
+        assert!(!root.path().join("ZvkVI-Motor.exe").exists());
         let status = status(root.path(), lookup("nr").unwrap());
         // A file that is not the library's PE build reads as another version.
         assert_eq!(status.mismatched, ["vodka_nr.dll"]);
         assert!(status.missing.is_empty());
-        let evil = make_zip(&[("nr/../vodka.exe", b"x"), ("nr/vodka_nr.dll", b"dll")]);
+        let evil = make_zip(&[("nr/../ZvkVI-Motor.exe", b"x"), ("nr/vodka_nr.dll", b"dll")]);
         assert!(extract_nr(Cursor::new(&evil), root.path(), None).is_err());
         let empty = make_zip(&[("nr/readme.txt", b"x")]);
         assert!(extract_nr(Cursor::new(&empty), root.path(), None).is_err());

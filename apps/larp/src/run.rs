@@ -30,7 +30,10 @@ pub fn run(
     }
 
     let images = cfg.cache_subdir("images")?;
-    larp_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
+    larp_hle::modules::d3d12x::use_shader_cache_beside(
+        cfg.cache_subdir("shaders")?,
+        if crate::vulkan::active() { "pipelines-vulkan" } else { "pipelines" },
+    );
     // Our replacement shaders, before the title starts.
     crate::guarded::open()?;
     // DirectStorage's decoded results, beside the translations.
@@ -183,7 +186,13 @@ pub fn run(
         if let Some(b) = larp_game::identify(&hash) {
             match selected {
                 SelectedPrompts::Auto => {
-                    let at_start = if larp_hle::modules::gameinput::playstation::connected() {
+                    // ZvkVI: keyboard and mouse only, the pads are ignored:
+                    // key caps from the start (the live pick never sees a pad).
+                    let kbm_only = larp_hle::modules::gameinput::input_mode()
+                        == larp_hle::modules::gameinput::InputMode::KeyboardMouse;
+                    let at_start = if kbm_only && mnk::enabled() {
+                        Some(Style::KeyCaps)
+                    } else if larp_hle::modules::gameinput::playstation::connected() {
                         Some(Style::PlayStation)
                     } else if larp_hle::modules::gameinput::xinput_connected() {
                         None
@@ -284,6 +293,7 @@ pub fn run(
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
+    crate::hooks::gi_lighting_grid(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::turn_limit(&hash, image.base());
     crate::hooks::population(&hash, image.base());
@@ -302,6 +312,9 @@ pub fn run(
     // Hair in the sun's hair tile shadows (LARP_HAIR_TILE_SHADOWS=off leaves it out); the
     // title's bytes are compared first. No title thread runs yet.
     crate::hair::install(image.base(), image.info().size_of_image as usize);
+    // PengVIn's fixes of the title's code (LARP_PENGVI_FIXES=off leaves them out), each over
+    // bytes compared first.
+    crate::pengvi::install(image.base(), image.info().size_of_image as usize);
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),

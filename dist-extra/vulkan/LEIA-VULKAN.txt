@@ -1,0 +1,30 @@
+ZvkVI — modo Vulkan EXPERIMENTAL
+================================
+
+Esta pasta deixa o ZvkVI-Motor desenhar por Vulkan em vez do DirectX 12 do
+Windows. Só é usada quando o launcher está em
+"API gráfica: Vulkan (experimental)" (variável ZVKVI_GRAPHICS_API=vulkan).
+Com DirectX 12 (o padrão e o recomendado) nada daqui é carregado.
+
+Arquivos (sem modificação, das versões oficiais):
+
+  d3d12.dll, d3d12core.dll   vkd3d-proton 3.2  (D3D12 sobre Vulkan)
+      https://github.com/HansKristian-Work/vkd3d-proton/releases/tag/v3.2
+      Licença: GNU LGPL 2.1 — código-fonte no endereço acima.
+      SHA-256 do arquivo baixado vkd3d-proton-3.2.tar.zst:
+      48c7bec7ce0846d045d97998a66a9d1a34bc7643ef6dae75a3cb81e810d08d9b
+
+  dxgi.dll                   DXVK 3.2.1  (DXGI sobre Vulkan)
+      https://github.com/doitsujin/dxvk/releases/tag/v3.2.1
+      Licença: zlib/libpng — código-fonte no endereço acima.
+      SHA-256 do arquivo baixado dxvk-3.2.1.tar.gz:
+      18798917339c189a6b310f7f72a52fb85bbffc3b2c947b7934b5d271e522405c
+
+Avisos:
+  * Experimental. No driver Vulkan da AMD (amdvlk) já houve fechamento do
+    jogo perto de ~10,5 mil pipelines. Se travar ou fechar, volte para
+    DirectX 12 no launcher.
+  * O cache de pipelines do Vulkan fica separado (pipelines-vulkan), então
+    o primeiro uso prepara tudo de novo.
+  * Se algum destes arquivos faltar, o motor volta sozinho para DirectX 12
+    e avisa no log.

@@ -1,4 +1,4 @@
-//! Intel XeSS frame generation (`LARP_XESS_FG=<2..4>`, the multiplier: 2x to 4x, within what the card offers) from
+//! Intel XeSS frame generation (`LARP_XESS_FG=<2..6>`, the multiplier: 2x to 4x, or experimental 6x, within what the card offers) from
 //! Intel's `libxess_fg.dll` and `libxell.dll` in `LARP_XESS_PATH`. Unlike [`crate::dlssfg`], whose own pacer shows
 //! the frames it generates, XeSS FG is a swap chain: Intel's proxy is made in place of ours ([`swap_chain`]) and
 //! generates and paces the frames itself at each present. It needs Intel's latency library (XeLL) beside it, whose
@@ -17,7 +17,7 @@
 //! SDK 3.0.1 / 3.0.2), that cap is lifted in memory before its context is made ([`crate::xeunlock`]), up to three
 //! (4x), and its present thread is made to give each generated frame a time slot of its own ([`crate::xepacing`]).
 //! Both from HJY-hajiyang/VDL-FSR (GPL-3.0), after OptiScaler / AMD-NR's XeFGUnlock and XeFGPacing. The multiplier
-//! then follows F10's frame generation count in game (2x, 3x, 4x or Off), within the most the library takes.
+//! then follows F10's frame generation count in game (2x, 3x, 4x, 6x or Off), within the most the library takes.
 
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
@@ -144,11 +144,14 @@ struct Api {
     xell_marker: unsafe extern "C" fn(Handle, u32, u32) -> i32,
 }
 
+/// The most multiplier XeSS is asked for: the experimental 6x (five generated frames, [`crate::xeunlock`]).
+const MOST_MULTIPLIER: u32 = 6;
+
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static VERSION: OnceLock<String> = OnceLock::new();
 
 /// The multiplier asked for (`LARP_XESS_FG` or `settings.ini` `frame_generator = xess`:
-/// 2 to 4; anything else: off).
+/// 2 to 6; anything else: off).
 fn asked() -> u32 {
     static ASKED: OnceLock<u32> = OnceLock::new();
     *ASKED.get_or_init(|| match std::env::var("LARP_XESS_FG") {
@@ -157,7 +160,7 @@ fn asked() -> u32 {
             .trim_end_matches(['x', 'X'])
             .parse()
             .ok()
-            .filter(|n| (2..=4).contains(n))
+            .filter(|n| (2..=MOST_MULTIPLIER).contains(n))
             .unwrap_or(0),
         _ => crate::dlssfg::asked_xess_multiplier(),
     })
@@ -208,7 +211,7 @@ pub(crate) fn capped() -> Option<(u32, u32)> {
     let cap = CAPPED_TO.load(Relaxed);
     let wanted = match crate::dlssfg::asked_each() {
         0 => asked(),
-        n => (n + 1).min(4),
+        n => (n + 1).min(MOST_MULTIPLIER),
     };
     (cap > 0 && wanted > cap).then_some((wanted, cap))
 }
@@ -260,10 +263,10 @@ fn load() -> Result<Api, String> {
     };
     let xell = open("libxell.dll")?;
     let fg = open("libxess_fg.dll")?;
-    // Before any context is made: up to 4x whenever XeSS is asked for, so F10 can switch 2x, 3x and 4x in game.
-    // Only the known build is patched; any other keeps Intel's cap.
+    // Before any context is made: up to the experimental 6x whenever XeSS is asked for, so F10 can switch 2x, 3x,
+    // 4x and 6x in game. Only the known build is patched; any other keeps Intel's cap.
     if asked() > 0 && crate::xeunlock::enabled() {
-        const MOST: u32 = 3;
+        const MOST: u32 = MOST_MULTIPLIER - 1;
         match crate::xeunlock::apply(fg, MOST) {
             Ok(build) => {
                 UNLOCKED.store(MOST, Relaxed);
@@ -344,7 +347,7 @@ struct Running {
     flags: u32,
     enabled: bool,
     tagged: bool,
-    /// The multiplier last handed to Intel's swap chain (2 to 4; one it refused is not asked again).
+    /// The multiplier last handed to Intel's swap chain (2 to 6; one it refused is not asked again).
     multiplier: u32,
     /// The most interpolated frames the library takes (its own most, or the unlocked one).
     max_interpolated: u32,
@@ -622,7 +625,7 @@ pub(crate) fn tag(
         set_enabled(api, r, false);
         return None;
     };
-    // The menu's count (F10) applies at once, as it does for FSR's: Off pauses generation, 2x to 4x is handed to
+    // The menu's count (F10) applies at once, as it does for FSR's: Off pauses generation, 2x to 6x is handed to
     // Intel's swap chain within the most it takes.
     let want = live_multiplier(asked(), r.live_at_start, crate::dlssfg::asked_each(), &mut r.follows_live);
     if want == 0 {
@@ -703,11 +706,11 @@ fn live_multiplier(started: u32, start: u32, live: u32, follows: &mut bool) -> u
     } else if live == 0 {
         0
     } else {
-        (live + 1).min(4)
+        (live + 1).min(MOST_MULTIPLIER)
     }
 }
 
-/// Hands the multiplier `want` (2 to 4) to Intel's swap chain when it is not the one it runs at, within the most it
+/// Hands the multiplier `want` (2 to 6) to Intel's swap chain when it is not the one it runs at, within the most it
 /// takes; generation pauses for the change and the next tagged frame starts the history over.
 fn retune(api: &Api, r: &mut Running, want: u32) {
     let interpolated = want.saturating_sub(1).clamp(1, r.max_interpolated.max(1));
@@ -830,6 +833,9 @@ mod tests {
         assert_eq!(live_multiplier(2, 1, 0, &mut follows), 0);
         assert_eq!(live_multiplier(2, 1, 3, &mut follows), 4);
         assert_eq!(live_multiplier(2, 1, 2, &mut follows), 3);
+        // The experimental 6x (five generated frames), and nothing past it.
+        assert_eq!(live_multiplier(2, 1, 5, &mut follows), 6);
+        assert_eq!(live_multiplier(2, 1, 9, &mut follows), 6);
         // Back to the count it started with: still followed.
         assert_eq!(live_multiplier(2, 1, 0, &mut follows), 0);
         assert_eq!(live_multiplier(2, 1, 1, &mut follows), 2);

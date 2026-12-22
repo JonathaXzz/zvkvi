@@ -39,8 +39,9 @@ const BUILTIN: &[u8] = include_bytes!("bcpack-tables.bin");
 
 /// What decides this decoder's output: its source and its tables. The
 /// storage module's store of decoded results is valid only for the decoder
-/// that filled it, and is emptied when either changes.
-pub const IDENTITY: [&[u8]; 2] = [include_bytes!("bcpack.rs"), BUILTIN];
+/// that filled it, and is emptied when either changes. (ZvkVI: fast-bcpack's
+/// version too, which decodes first, [`decode`].)
+pub const IDENTITY: [&[u8]; 3] = [include_bytes!("bcpack.rs"), BUILTIN, fast_bcpack::VERSION.as_bytes()];
 
 /// Bytes of the table file (see [`Tables::parse`]).
 pub const TABLES_SIZE: usize = MODELS * BUCKETS * 2
@@ -122,6 +123,10 @@ pub struct Tables {
     bc5: Vec<Plain>,
     bc6: Vec<(Bc6Ep, Bc6Ix)>,
     bc7: Vec<(Bc7Ep, Bc7Ix)>,
+    /// ZvkVI: the same tables for fast-bcpack (Sergey Aksenov, MIT OR
+    /// Apache-2.0, as VODKA #470 and PengVIn use it), when they parse there
+    /// and the BC7 dictionary is read as the console reads it.
+    fast: Option<fast_bcpack::Tables>,
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -318,6 +323,7 @@ impl Tables {
             bc5,
             bc6,
             bc7,
+            fast: if old_bc7 { None } else { fast_bcpack::Tables::parse(bytes).ok() },
         })
     }
 }
@@ -359,6 +365,27 @@ impl<T: Default + Copy> History<T> {
 /// the block count. The stream carries no size: bytes after the last one the
 /// lanes need are ignored, a stream that runs out is an error.
 pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(), Error> {
+    // ZvkVI: fast-bcpack first (it leaves `dst` untouched when it refuses a
+    // stream); BC2, which no title data uses, and a refused stream go
+    // through this decoder.
+    if bc != 2
+        && fast_on()
+        && let Some(fast) = &tables.fast
+        && fast_bcpack::decode(bc, src, dst, fast).is_ok()
+    {
+        return Ok(());
+    }
+    decode_impl(bc, src, dst, tables, true)
+}
+
+/// `LARP_FAST_BCPACK=0` decodes with this module's decoder alone.
+fn fast_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("LARP_FAST_BCPACK").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false")))
+}
+
+/// This module's own decoder, without fast-bcpack (tests and A/B).
+pub fn decode_builtin(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(), Error> {
     decode_impl(bc, src, dst, tables, true)
 }
 

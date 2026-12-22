@@ -17,7 +17,7 @@ pub fn check_recorded_list(dir: &Path) -> Result<bool> {
 }
 
 fn runtime_process(other: &str, current: &str) -> bool {
-    [current, "larp.exe", "vodka.exe", "vodka-znver5.exe"]
+    [current, "larp.exe", "vodka.exe", "vodka-znver5.exe", "zvkvi-motor.exe"]
         .iter()
         .any(|name| other.eq_ignore_ascii_case(name))
 }
@@ -397,6 +397,81 @@ impl OfflineReplay {
         let mut report = self.report.lock().unwrap_or_else(|e| e.into_inner());
         report.attempted = completed;
         Ok(std::mem::take(&mut *report))
+    }
+}
+
+/// The host's own Direct3D 12 for the test below, as `apps/larp/src/agility.rs` has it: the
+/// test program is run beside a `D3D12` folder. A system without shader model 6.6 of its own
+/// (Windows 10) makes no device for the translations otherwise. Behind a feature, as a test
+/// program without that folder then has no Direct3D 12 at all.
+#[cfg(all(test, feature = "agility-test", windows, target_env = "msvc"))]
+#[allow(non_upper_case_globals)]
+mod agility {
+    #[repr(transparent)]
+    pub struct Path(*const u8);
+    // SAFETY: a constant string.
+    unsafe impl Sync for Path {}
+    #[used]
+    #[unsafe(no_mangle)]
+    pub static D3D12SDKVersion: u32 = 620;
+    #[used]
+    #[unsafe(no_mangle)]
+    pub static D3D12SDKPath: Path = Path(c".\\D3D12\\".as_ptr().cast());
+    #[used]
+    #[unsafe(link_section = ".drectve")]
+    static EXPORTS: [u8; 60] = *b" /EXPORT:D3D12SDKVersion,DATA /EXPORT:D3D12SDKPath,DATA     ";
+}
+
+#[cfg(test)]
+mod recorded_meshes {
+    use super::*;
+
+    /// Makes recorded pipelines with the host's driver: every one with a mesh program, or
+    /// those `ZVKVI_MESHES` (a comma list of hashes) names. `ZVKVI_RECORDS` is a folder with
+    /// a copy of the cache's `created-*.bin`; nothing is written. The `D3D12` and
+    /// `shader-replace` folders of an installation lie beside the test program, built with
+    /// `--features agility-test`. `ZVKVI_CACHE` is a shader cache of the test's own, whose
+    /// second run takes the translations from it, as the title's runs do.
+    #[test]
+    #[ignore = "requires a D3D12 device with shader model 6.6 and a copy of the pipeline records"]
+    fn recorded_mesh_pipelines_are_made() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ZVKVI_RECORDS").expect("ZVKVI_RECORDS"));
+        let asked = std::env::var("ZVKVI_MESHES").unwrap_or_default();
+        let asked: HashSet<&str> = asked.split(',').map(str::trim).filter(|h| !h.is_empty()).collect();
+        crate::shader_replace::open().unwrap();
+        if let Some(cache) = std::env::var_os("ZVKVI_CACHE") {
+            crate::shader_cache::use_shader_cache(cache.into());
+        }
+        let mut containers = created::offline_containers(&dir).unwrap();
+        let (mut made, mut linked, mut absent, mut failed) = (0, 0, 0, Vec::new());
+        for listed in created::offline_list(&dir).unwrap() {
+            let Some((_, mesh)) = listed.shaders.iter().find(|(stage, _)| *stage == "mesh") else { continue };
+            if !asked.is_empty() && !asked.contains(mesh.as_str()) {
+                continue;
+            }
+            let stages: Option<Vec<_>> =
+                listed.shaders.iter().map(|(stage, hash)| Some(containers.get_mut(hash)?.resolve(stage))).collect();
+            let Some(stages) = stages else {
+                absent += 1;
+                continue;
+            };
+            if make::crashes_amd(&stages) {
+                continue;
+            }
+            if let [ms, ps] = &stages[..]
+                && let (Some(m), Some(p)) = (ms.dxil_bytes(false, false), ps.dxil_bytes(false, false))
+                && matches!(larp_shader::emit::link_mesh(&ms.container, &m, &p, false), Ok(Some(_)))
+            {
+                linked += 1;
+            }
+            match HostPipeline::new(&stages, listed.graphics().as_deref(), false) {
+                Some(_) => made += 1,
+                None => failed.push(format!("{:?}", listed.shaders)),
+            }
+        }
+        println!("made {made}, of them linked {linked}, containers absent {absent}, failed {}", failed.len());
+        failed.iter().take(12).for_each(|f| println!("  {f}"));
+        assert!(made > 0 && failed.is_empty());
     }
 }
 

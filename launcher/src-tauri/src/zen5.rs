@@ -1,7 +1,7 @@
 //! Which build of the game program to start: `vodka-znver5.exe`, compiled for
 //! AMD Zen 5 (`-C target-cpu=znver5`: AVX-512 and the rest of that core), when
-//! this CPU runs it and the file sits beside `vodka.exe`; otherwise the
-//! general `vodka.exe` (`x86-64-v3`).
+//! this CPU runs it and the file sits beside `ZvkVI-Motor.exe`; otherwise the
+//! general `ZvkVI-Motor.exe` (`x86-64-v3`).
 //!
 //! The Zen 5 build uses instructions an older CPU does not have, so the choice
 //! asks for every one of them, not only the family: an Intel CPU or a Zen 4
@@ -9,18 +9,18 @@
 //! off. Its pipeline cache is its own (blobs are named by the program's
 //! hash), so preparing and playing go through the same choice.
 //!
-//! It is started only when it is the same release as `vodka.exe` (the build
-//! ID `scripts/build-release.ps1` puts in both): a newer `vodka.exe` copied in
+//! It is started only when it is the same release as `ZvkVI-Motor.exe` (the build
+//! ID `scripts/build-release.ps1` puts in both): a newer `ZvkVI-Motor.exe` copied in
 //! by hand is never passed over for an older Zen 5 build left beside it.
 
 use std::path::{Path, PathBuf};
 
 /// The general build's file name, as shipped.
-pub const GENERAL: &str = "vodka.exe";
+pub const GENERAL: &str = "ZvkVI-Motor.exe";
 /// The Zen 5 build's file name, beside the general one.
 pub const ZEN5: &str = "vodka-znver5.exe";
 
-/// The program to start for the configured `vodka.exe`: its Zen 5 sibling when
+/// The program to start for the configured `ZvkVI-Motor.exe`: its Zen 5 sibling when
 /// `optimized` is on, this CPU runs it and the file is there with the same
 /// release build ID, else `configured`. A configured path to some other file
 /// name (a test build) is kept as it is.
@@ -229,7 +229,7 @@ mod tests {
         assert_eq!(
             pick(&general, true, true),
             general,
-            "an older Zen 5 build beside a newer vodka.exe"
+            "an older Zen 5 build beside a newer ZvkVI-Motor.exe"
         );
         std::fs::write(&zen5, program("dev")).unwrap();
         assert_eq!(pick(&general, true, true), general, "a development build");
@@ -249,7 +249,7 @@ mod tests {
         let other = dir.path().join("vodka-test.exe");
         assert_eq!(pick(&other, true, true), other);
         // Case does not matter on Windows.
-        let upper = dir.path().join("VODKA.EXE");
+        let upper = dir.path().join("ZVKVI-MOTOR.EXE");
         assert_eq!(pick(&upper, true, true), dir.path().join(ZEN5));
     }
 

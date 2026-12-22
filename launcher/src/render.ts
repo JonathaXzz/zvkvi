@@ -51,6 +51,7 @@ const TITLE_CASE: Values = {
   '2x': '2×',
   '3x': '3×',
   '4x': '4×',
+  '6x': '6×',
   low: 'Low',
   medium: 'Medium',
   high: 'High',
@@ -141,13 +142,16 @@ function selectedRuntimes() {
 
 function frameGenerationOptions(): SegmentedOption[] {
   const gen = settingValue('frame_generator')
-  // XeSS generates 2×–4× on every card (this core unlocks libxess_fg 1.3.1.78 off Intel Arc).
+  // XeSS generates 2×–4×, and an experimental 6×, on every card (this core unlocks libxess_fg 1.3.1.78 off
+  // Intel Arc). DLSS stops at 4×, FSR at 2×.
   const fsrOnly2x = gen === 'fsr' || (!isNvidiaGpu() && gen === 'default')
-  if (!fsrOnly2x) return segmentedTitleControls.frame_generation
-  const reason = 'FSR Frame Generation supports 2× only.'
-  return segmentedTitleControls.frame_generation.map(opt =>
-    opt.value === '3x' || opt.value === '4x' ? { ...opt, disabled: true, title: reason } : opt,
-  )
+  const fsrReason = 'FSR Frame Generation supports 2× only.'
+  const xessReason = '6× frame generation (experimental) needs Intel XeSS.'
+  return segmentedTitleControls.frame_generation.map(opt => {
+    if (fsrOnly2x && ['3x', '4x', '6x'].includes(opt.value)) return { ...opt, disabled: true, title: fsrReason }
+    if (gen !== 'xess' && opt.value === '6x') return { ...opt, disabled: true, title: xessReason }
+    return opt
+  })
 }
 
 function larpRootDir(): string {

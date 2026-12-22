@@ -44,8 +44,8 @@ function fixture() {
   const state = {
     esc: String, tx: String, document: { querySelector: () => ({ focus: () => calls.push('focus row') }) },
     tab: 'Play', icons: {}, canvas, pane, calls,
-    playPage: page('play'), settingsPage: page('settings'), savesPage: page('saves'),
-    modsPage: page('mods'), systemPage: page('system'), logsPage: page('logs'),
+    homePage: page('home'), playPage: page('play'), settingsPage: page('settings'), savesPage: page('saves'),
+    modsPage: page('mods'), portsPage: page('ports'), systemPage: page('system'), logsPage: page('logs'),
     pathStates: { dataDir: { state: 'ok' } },
     el(id) {
       if (id === 'canvas') return canvas
@@ -65,7 +65,8 @@ function fixture() {
   state.badge = {}
   state.tabSystem = { ...original('tab-System'), setAttribute(k, v) { this[k] = v }, removeAttribute(k) { delete this[k] } }
   state.el = id => id === 'nav-badge-system' ? state.badge : id === 'tab-System' ? state.tabSystem : original(id)
-  assert.deepEqual([...ids], ['Play', 'Settings', 'Saves', 'Mods', 'System', 'Logs'])
+  // ZvkVI: the home page comes first.
+  assert.deepEqual([...ids], ['Home', 'Play', 'Settings', 'Saves', 'Mods', 'Ports', 'System', 'Logs'])
   for (const id of ids) assert.equal(state.normalizeTab(id), id)
   return state
 }

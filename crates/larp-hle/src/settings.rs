@@ -30,6 +30,7 @@ mod file;
 mod held;
 mod menu;
 mod panels;
+mod pt;
 mod zh;
 
 use std::path::{Path, PathBuf};
@@ -408,12 +409,13 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         // No variable of their own.
         Target::FirstPersonFov | Target::StickSensitivity(_) | Target::StickCurve(_) => None,
         // The same, or the variable's numbers: 0 none, 1 or 2 one picture
-        // to each frame, 3 two, 4 three.
+        // to each frame, 3 two, 4 three, 6 five (XeSS's experimental 6x).
         Target::FrameGeneration => match text.trim() {
             "0" => Some(0.0),
             "1" | "2" => Some(1.0),
             "3" => Some(2.0),
             "4" => Some(3.0),
+            "6" => Some(5.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // One of the title's sizes, by its text (`2560x1440`).
@@ -665,8 +667,9 @@ fn read_options(
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
 pub fn load(path: PathBuf) {
-    // F9, the notices and F10 speak the same language ([`zh::enabled`]).
+    // F9, the notices and F10 speak the same language ([`zh::enabled`], [`pt::enabled`]).
     larp_overlay::lang::set_chinese(zh::enabled());
+    larp_overlay::lang::set_portuguese(pt::enabled());
     let mut writable = true;
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -1791,8 +1794,8 @@ mod tests {
     fn saved_fps_choices_and_environment_use_the_same_rate() {
         let def = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
         let mut opt = Opt { def, wanted: None, running: None, queued: None, title: Some(30.0), env: None };
-        assert_eq!(def.choices.len(), 10);
-        for fps in (20..=60).step_by(5).chain([120]) {
+        assert_eq!(def.choices.len(), 15);
+        for fps in (20..=60).step_by(5).chain([120, 144, 165, 180, 200, 240]) {
             opt.running = parse(def, &fps.to_string()).unwrap();
             assert_eq!(opt.written(), Some(f64::from(fps)));
         }
@@ -1803,6 +1806,17 @@ mod tests {
         assert_eq!(opt.written(), Some(45.0));
         opt.running = parse(def, "default").unwrap();
         assert_eq!(opt.written(), None);
+    }
+
+    #[test]
+    fn frame_generation_offers_the_experimental_6x() {
+        let def = SETTINGS.iter().find(|s| s.key == "frame_generation").unwrap();
+        let texts: Vec<&str> = def.choices.iter().map(|c| c.text).collect();
+        assert_eq!(texts, ["off", "2x", "3x", "4x", "6x"]);
+        // 6x is five generated frames to each of the title's.
+        assert_eq!(def.choices[4].value, 5.0);
+        assert_eq!(parse(def, "6x"), Some(Some(4)));
+        assert_eq!(parse(def, "4x"), Some(Some(3)));
     }
 
     #[test]

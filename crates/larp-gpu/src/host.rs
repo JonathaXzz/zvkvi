@@ -1443,7 +1443,7 @@ fn card_clock_line(frames: f64, ms: f64) -> f64 {
     let [idle, behind, stood, both, graphics, compute] =
         CARD_CLOCK_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
     let busy = if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 };
-    tracing::debug!(
+    tracing::info!(
         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
          {behind:.1} ms of that while the submitting thread was working (the card idle behind us), the rest while the title \
          had not submitted; the submitting thread stood waiting for the card {stood:.1} ms; both host queues had \
@@ -10618,6 +10618,27 @@ impl Host {
         relay_wait(why, |line| line.line.is_empty() && !line.settling);
     }
 
+    /// Has the heaps of the alias pool's layouts the title replaced let go
+    /// (`crate::poolheap` `replaced_due`): the view slots that still show a
+    /// resource placed there are made again from their records. The flights
+    /// are settled first, only if there is such a slot: none reads a slot
+    /// while it is written. Called under the submission lock, whose value is
+    /// `submitted`, at time `now` ([`now_ms`]). (After larp-more-better.)
+    #[inline(never)]
+    fn let_replaced_pools_go(&self, submitted: &mut [u64; 2], now: u64) {
+        let Some(heaps) = crate::poolheap::replaced_due(now) else { return };
+        let slots = crate::descriptor::slots_placed_in(&heaps);
+        let let_go = if slots.is_empty() {
+            vec![0; heaps.len()]
+        } else {
+            self.settle(submitted, WHY_SYNC);
+            crate::descriptor::remake_placed_in(&slots, &heaps)
+        };
+        // What the slots let go of, and the pool's members of flights landed.
+        bury(finished());
+        crate::poolheap::replaced_looked(now, &heaps, &let_go);
+    }
+
     /// [`Host::execute`], or with `late` the first half of
     /// [`Host::execute_late`]: the lists are prepared and sent to host
     /// queue `queue` (the graphics queue without `late`), behind the flights
@@ -10709,6 +10730,8 @@ impl Host {
             SWEPT.store(now_ms(), Ordering::Relaxed);
         }
         crate::submitzones::to(crate::submitzones::Place::Begin);
+        // (By the clock as `tick` moved it.)
+        self.let_replaced_pools_go(&mut submitted, COARSE_MS.load(Ordering::Relaxed));
         let behind = late && flying();
         // The slots that waited for a texture's host copy, before the
         // lists that may read them run.
@@ -15286,7 +15309,7 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
-        let text = format!(" | larp {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+        let text = format!(" | ZvkVI {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
@@ -17291,7 +17314,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("larp"),
+            w!("ZvkVI"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

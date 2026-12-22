@@ -15,7 +15,7 @@ export type Language =
   | 'tr'
   | 'ja'
   | 'ko'
-export type Tab = 'Play' | 'Settings' | 'Saves' | 'Mods' | 'System' | 'Logs'
+export type Tab = 'Home' | 'Play' | 'Settings' | 'Saves' | 'Mods' | 'Ports' | 'System' | 'Logs'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
 export type SettingsTab = 'graphics' | 'display' | 'controls' | 'game' | 'launcher' | 'advanced' | 'experimental' | 'keybinds' | 'version'
 export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
@@ -51,9 +51,15 @@ export interface LaunchOptions {
   subrenderWorkers: number
   lazyPipelines: boolean
   prepareMode: 'full' | 'fast'
+  /** ZvkVI: Direct3D 12, or the experimental Vulkan route (`ZVKVI_GRAPHICS_API`). */
+  graphicsApi: 'dx12' | 'vulkan'
+  /** ZvkVI: which devices the game hears (`ZVKVI_INPUT_MODE`). */
+  inputMode: 'auto' | 'kbm' | 'pad'
   perfOverlay: boolean
   hidePipelineBanner: boolean
   autoMinimize: boolean
+  /** ZvkVI: Discord presence while the game runs. */
+  discordPresence: boolean
   autoRuntimes: boolean
   gameLanguage: string
   ultrawide: boolean
@@ -63,6 +69,8 @@ export interface LaunchOptions {
   asyncCompute: boolean
   weatherFix: boolean
   rainFix: boolean
+  /** ZvkVI: GI low/medium/high with ultra's lighting grid (LARP_GI_FINE_GRID). */
+  giFineGrid: boolean
   gpuCrashDiagnostics: boolean
   dsInput: 'auto' | 'native' | 'sdl'
   dsTriggers: boolean

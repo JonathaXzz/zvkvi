@@ -19,7 +19,7 @@ use windows::Win32::System::LibraryLoader::{
 /// Call first in `main`, before anything can load a DLL or start a thread.
 pub(crate) fn restrict() {
     // SAFETY: documented process-local flag; unlike SetDllDirectoryW, this is
-    // not inherited by child processes, so vodka.exe keeps normal mod search.
+    // not inherited by child processes, so ZvkVI-Motor.exe keeps normal mod search.
     // If it fails, the launcher still runs with the import protection.
     unsafe {
         let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);

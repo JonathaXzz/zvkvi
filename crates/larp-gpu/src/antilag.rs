@@ -127,6 +127,10 @@ pub fn status() -> String {
 }
 
 fn load() -> Result<Api, String> {
+    // ZvkVI: AMD's extension factory crashes given vkd3d-proton's device.
+    if crate::vulkan_route::on() {
+        return Err("not on the Vulkan route (AMD's Direct3D 12 extensions take no vkd3d-proton device)".to_owned());
+    }
     let host = crate::host::host().ok_or("no host device")?;
     // SAFETY: a module the D3D12 runtime has loaded for an AMD device.
     let module: HMODULE = unsafe { GetModuleHandleA(s!("amdxc64.dll")) }

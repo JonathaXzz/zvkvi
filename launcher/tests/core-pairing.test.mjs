@@ -11,8 +11,8 @@ const names = ['sameCoreMismatch', 'pairKey', 'updateCoreMismatch', 'keepSelecte
 const functions = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
 assert.equal(functions.length, names.length)
 const script = new Script(launcherScript(functions.map(node => node.getText().replace(/^export /, '')).join('\n')))
-const old = 'F:/old & custom/vodka.exe'
-const bundled = 'F:/current/vodka.exe'
+const old = 'F:/old & custom/ZvkVI-Motor.exe'
+const bundled = 'F:/current/ZvkVI-Motor.exe'
 const mismatch = { selected: old, selectedBuild: 'old', launcherBuild: 'current', bundled }
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
@@ -58,7 +58,7 @@ test('startup publishes both paths before automatic installs, switch commits onl
   assert.equal(s.host.hidden, false)
   assert.match(s.host.innerHTML, /old &amp; custom/)
   assert.ok(s.host.innerHTML.includes(bundled))
-  assert.match(s.host.innerHTML, /Use bundled vodka.exe/)
+  assert.match(s.host.innerHTML, /Use bundled ZvkVI-Motor.exe/)
   assert.match(s.host.innerHTML, /Keep selected core/)
   for (const trigger of ['startup', 'change', 'play']) assert.equal(s.automaticRuntimeIds(trigger, s, s.packages).length, 0)
   const first = Promise.withResolvers()
@@ -104,7 +104,7 @@ test('a changed bundle offers the picker, and a failed save leaves the warning a
   assert.ok(!s.saved)
   assert.match(s.host.innerHTML, /Locate core/)
   assert.doesNotMatch(s.host.innerHTML, /Use bundled/)
-  s.choice = 'F:/manual/vodka.exe'
+  s.choice = 'F:/manual/ZvkVI-Motor.exe'
   s.failSave = true
   await s.resolveCoreMismatch('pick')
   assert.ok(s.calls.includes('picker'))

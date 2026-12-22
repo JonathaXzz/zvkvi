@@ -798,3 +798,145 @@ fn bcpack_throughput_compare() {
         }
     }
 }
+
+/// ZvkVI: where both decoders take a stream they give the same bytes, and the
+/// public `decode` always gives what one of them gives.
+///
+/// Neither encoder writes streams the other always takes: fast-bcpack's
+/// synthetic encoder trims the trailing zero bytes a legal end state lets a
+/// lane skip (this decoder reads them), and this module's stress streams may
+/// end rANS lanes in states fast-bcpack refuses. Streams of both kinds are
+/// compared where taken. The equality that matters, on the title's own
+/// textures, is checked by `examples/bcpack_check.rs` over the decoded store
+/// (no difference in 4,277 textures of every BC format).
+#[test]
+fn fast_bcpack_matches_the_builtin_decoder() {
+    use fast_bcpack::format::Mode;
+    let t = Tables::builtin().unwrap();
+    assert!(t.fast.is_some(), "the builtin tables parse for fast-bcpack");
+    let fast = t.fast.as_ref().unwrap();
+    let modes = [(1u8, Mode::Bc1), (3, Mode::Bc3), (4, Mode::Bc4), (5, Mode::Bc5), (6, Mode::Bc6h), (7, Mode::Bc7)];
+    let (mut both, mut fast_only, mut larp_only) = (0usize, 0usize, 0usize);
+    for &(bc, mode) in &modes {
+        let (block_sz, _, _) = bc_params(bc);
+        for &blocks in &[1usize, 2, 3, 7, 15, 16, 17, 64, 255, 256, 257, 1024, 4096] {
+            for &frag in &[13usize, 128, 512, 4096] {
+                let seed = 0x5EED_0000 ^ (u64::from(bc) << 40) ^ ((blocks as u64) << 8) ^ frag as u64;
+                for (kind, src) in [
+                    ("fast-bcpack's stream", fast_bcpack::encode::synthetic(mode, seed, blocks, frag, fast).0),
+                    ("larp's stream", build_stream(&t, bc, blocks, seed, frag, frag == 4096).0),
+                ] {
+                    let mut by_fast = vec![0xA5u8; blocks * block_sz];
+                    let mut by_larp = vec![0x5Au8; blocks * block_sz];
+                    let fast_ok = fast_bcpack::decode(bc, &src, &mut by_fast, fast).is_ok();
+                    let larp_ok = decode_impl(bc, &src, &mut by_larp, &t, true).is_ok();
+                    let mut public = vec![0u8; blocks * block_sz];
+                    let public_ok = decode(bc, &src, &mut public, &t).is_ok();
+                    let at = format!("BC{bc} blocks={blocks} frag={frag} ({kind})");
+                    assert_eq!(public_ok, fast_ok || larp_ok, "{at}: the public decode");
+                    match (fast_ok, larp_ok) {
+                        (true, true) => {
+                            assert_eq!(by_fast, by_larp, "{at}");
+                            assert_eq!(public, by_larp, "{at}");
+                            both += 1;
+                        }
+                        (true, false) => {
+                            assert_eq!(public, by_fast, "{at}");
+                            fast_only += 1;
+                        }
+                        (false, true) => {
+                            assert_eq!(public, by_larp, "{at}");
+                            larp_only += 1;
+                        }
+                        (false, false) => {}
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("compared {both}, fast-bcpack only {fast_only}, builtin only {larp_only}");
+    // Every stream of either encoder is taken by its own decoder.
+    assert_eq!(both + fast_only + larp_only, modes.len() * 13 * 4 * 2);
+}
+
+/// ZvkVI: a stream fast-bcpack refuses (cut short) still goes through this
+/// decoder, with its result.
+#[test]
+fn a_refused_stream_falls_back() {
+    let t = Tables::builtin().unwrap();
+    for &bc in &[1u8, 7] {
+        let (block_sz, _, _) = bc_params(bc);
+        let (src, _) = build_stream(&t, bc, 512, 0xFA11 + u64::from(bc), 128, false);
+        let cut = &src[..src.len() / 3];
+        let mut a = vec![0u8; 512 * block_sz];
+        let mut b = vec![0u8; 512 * block_sz];
+        let builtin = decode_impl(bc, cut, &mut a, &t, true);
+        let public = decode(bc, cut, &mut b, &t);
+        assert_eq!(public.is_ok(), builtin.is_ok() || public.is_ok());
+        if builtin.is_err() {
+            // Only fast-bcpack may have taken it; else both fail.
+            assert!(public.is_err() || fast_bcpack::decode(bc, cut, &mut vec![0u8; 512 * block_sz], t.fast.as_ref().unwrap()).is_ok());
+        }
+    }
+}
+
+/// ZvkVI: decoded MB/s of this decoder and of fast-bcpack, one thread
+/// (`cargo test -p larp-formats --release -- --ignored fast_bcpack_throughput --nocapture`).
+#[test]
+#[ignore = "benchmark"]
+fn fast_bcpack_throughput() {
+    let t = Tables::builtin().unwrap();
+    let fast = t.fast.as_ref().unwrap();
+    let median = |out_mb: f64, f: &mut dyn FnMut()| {
+        let mut v: Vec<f64> = (0..7)
+            .map(|_| {
+                let t0 = std::time::Instant::now();
+                f();
+                out_mb / t0.elapsed().as_secs_f64()
+            })
+            .collect();
+        v.sort_by(f64::total_cmp);
+        v[3]
+    };
+    println!("{:<4} | {:>12} | {:>12} | {:>7}", "Fmt", "larp MB/s", "fast MB/s", "x");
+    for &bc in &[1u8, 3, 4, 5, 6, 7] {
+        let (block_sz, _, _) = bc_params(bc);
+        let blocks = 32768;
+        let mode = match bc {
+            1 => fast_bcpack::format::Mode::Bc1,
+            3 => fast_bcpack::format::Mode::Bc3,
+            4 => fast_bcpack::format::Mode::Bc4,
+            5 => fast_bcpack::format::Mode::Bc5,
+            6 => fast_bcpack::format::Mode::Bc6h,
+            _ => fast_bcpack::format::Mode::Bc7,
+        };
+        let _ = mode;
+        // A stream both decoders take (this module's stress streams usually are).
+        let Some(src) = (0..64u64)
+            .map(|k| build_stream(&t, bc, blocks, 0xABCD_0000 + u64::from(bc) + k, 4096, true).0)
+            .find(|src| {
+                let mut dst = vec![0u8; blocks * block_sz];
+                fast_bcpack::decode(bc, src, &mut dst, fast).is_ok()
+            })
+        else {
+            println!("BC{bc:<2} | no stream both decoders take");
+            continue;
+        };
+        let mut dst = vec![0u8; blocks * block_sz];
+        let iters = 10;
+        let out_mb = (blocks * block_sz * iters) as f64 / (1024.0 * 1024.0);
+        let larp = median(out_mb, &mut || {
+            for _ in 0..iters {
+                decode_impl(bc, &src, &mut dst, &t, true).unwrap();
+                std::hint::black_box(&dst);
+            }
+        });
+        let fastm = median(out_mb, &mut || {
+            for _ in 0..iters {
+                fast_bcpack::decode(bc, &src, &mut dst, fast).unwrap();
+                std::hint::black_box(&dst);
+            }
+        });
+        println!("BC{bc:<2} | {larp:>12.1} | {fastm:>12.1} | {:>6.2}x", fastm / larp);
+    }
+}

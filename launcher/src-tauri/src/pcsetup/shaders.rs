@@ -254,7 +254,7 @@ mod tests {
             fs::write(dir.join(name), b"vodka").unwrap();
         }
         let unrelated = [
-            "vodka.exe",
+            "ZvkVI-Motor.exe",
             "readme.txt",
             "custom.dxil",
             "a53a7977fe762268.compute.dxil.bak",

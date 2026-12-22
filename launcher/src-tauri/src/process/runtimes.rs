@@ -64,13 +64,14 @@ impl<'a> FrameGenChoice<'a> {
             Some("1" | "2" | "2x") => Some("2x"),
             Some("3" | "3x") => Some("3x"),
             Some("4" | "4x") => Some("4x"),
+            Some("6" | "6x") => Some("6x"),
             _ => None,
         }
         .or_else(|| saved("frame_generation"))
         .unwrap_or("off");
         let rate = |text: &str| {
             let rate = text.trim_end_matches('x').parse().ok();
-            rate.filter(|n| (2..=4).contains(n))
+            rate.filter(|n| matches!(n, 2 | 3 | 4 | 6))
         };
         // Once set, the variable decides alone, also when it says off.
         let xess = match env("LARP_XESS_FG") {
@@ -89,7 +90,7 @@ impl<'a> FrameGenChoice<'a> {
     /// DLSS generates from the first frame. Auto tries DLSS on RTX.
     pub(super) fn starts_dlss(&self) -> bool {
         self.xess.is_none()
-            && matches!(self.multiplier, "2x" | "3x" | "4x")
+            && matches!(self.multiplier, "2x" | "3x" | "4x" | "6x")
             && matches!(self.generator, DEFAULT | "dlss")
     }
 }

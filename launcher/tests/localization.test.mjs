@@ -30,7 +30,7 @@ const languages = LAUNCHER_LANGUAGES.map(([code]) => code).filter(code => !['en'
 globalThis.document = { documentElement: {} }
 
 test('native shader warnings keep the affected paths and point to the localized controls', async () => {
-  const missing = 'Incomplete bundled shader pack (16 missing) in F:/old (backup)/shader-replace. This is the shader-replace folder next to the selected vodka.exe: restore it from the matching VODKA release, or select the vodka.exe of the new release in Settings → Launcher → Folders → VODKA core. Missing files: test.dxil'
+  const missing = 'Incomplete bundled shader pack (16 missing) in F:/old (backup)/shader-replace. This is the shader-replace folder next to the selected ZvkVI-Motor.exe: restore it from the matching VODKA release, or select the ZvkVI-Motor.exe of the new release in Settings → Launcher → Folders → VODKA core. Missing files: test.dxil'
   const foreign = 'Warning: found 2 foreign file(s) in shader-replace. Foreign shader packs can cause missing pipelines or a black 3D world. Open System → Health → Remove foreign shaders to clean it.'
   for (const lang of languages) {
     await setLanguage(lang, null)
@@ -636,7 +636,7 @@ function requiredMessages() {
     "Enabled in Windows settings. The current state could not be checked.",
     "Disabled in Windows settings. The current state could not be checked.",
     "Check pending. Recheck when the installation is no longer in use.",
-    "The driver's shader heap is raised for vodka.exe (fewer 0x887A0005 device resets).",
+    "The driver's shader heap is raised for ZvkVI-Motor.exe (fewer 0x887A0005 device resets).",
     "VODKA's replacement shaders are not installed. Install them under System → Runtimes (they download from VODKA's own release).",
     "Downloading official archive",
     "Verifying archive files",
@@ -696,7 +696,7 @@ test('startup recovery renders localized notices and opens only the relevant des
     commitCapturedKey: token => calls.push(['binding', token]),
     t, esc, backendText, tx: (...args) => esc(t(...args)), icons: {}, notice: undefined,
     setupChecks: [{ fix: true }], isBulkSetupFix: () => true,
-    config: { paths: { gameDir: 'F:/old', larpExe: 'F:/vodka.exe' } },
+    config: { paths: { gameDir: 'F:/old', larpExe: 'F:/ZvkVI-Motor.exe' } },
     pathFields: [{ key: 'gameDir', label: 'Game Folder' }], updateInstalling: false, updateRevision: 0,
     tab: 'Play', capturingBind: {}, runtimeBusy: false, runtimeRequest: 0, renderPane() {},
     el(id) {
@@ -1115,7 +1115,7 @@ test('PC Setup guides and reviewed-change details are translated in every catalo
   const samples = [
     ['System managed, but only 7 GB free on C:. Windows needs about 20 GB free to grow the pagefile, or the game can crash with os error 1455.', ['7', 'C:']],
     ['Configured with a system-managed pagefile on D:. Restart Windows to apply it.', ['D:']],
-    ['The NVIDIA driver profile "Example Profile" turns DXR off for vodka.exe, so the game cannot use ray tracing.', ['Example Profile', 'vodka.exe']],
+    ['The NVIDIA driver profile "Example Profile" turns DXR off for ZvkVI-Motor.exe, so the game cannot use ray tracing.', ['Example Profile', 'ZvkVI-Motor.exe']],
     ['Could not be checked (feature query: 0x887A0004).', ['887A0004']],
   ]
   for (const code of languages) {
@@ -1162,11 +1162,11 @@ test('Bindings: saving a stale edit explains how to recover in each language', a
 })
 
 test('Play: the missing shader-replace launch error is localized and keeps its path', async () => {
-  const literal = /"(Missing 'shader-replace' folder next to vodka\.exe \(\{\}\)\.[^"]*)"/.exec(read('../src-tauri/src/process/environment.rs'))?.[1]
+  const literal = /"(Missing 'shader-replace' folder next to ZvkVI-Motor\.exe \(\{\}\)\.[^"]*)"/.exec(read('../src-tauri/src/process/environment.rs'))?.[1]
   assert.ok(literal, 'The launch environment no longer sends this message')
   const path = 'F:\\Games (SSD)\\VODKA\\shader-replace'
   const message = literal.replace('{}', path)
-  const key = 'Missing shader-replace folder next to vodka.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.'
+  const key = 'Missing shader-replace folder next to ZvkVI-Motor.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.'
   await setLanguage('en', null)
   assert.equal(backendText(message), message)
   for (const code of languages) {
@@ -1294,7 +1294,7 @@ test('profile labels, dialogs and errors use all 13 catalogs and keep stable opt
       'The VODKA executable needs a parent directory',
     ]) {
       if (code !== 'en') assert.notEqual(t(message), message, code)
-      assert.match(t(message), /VODKA/)
+      assert.match(t(message), /ZvkVI/)
     }
     const error = state.profileError('profile-field:' + JSON.stringify([
       'invalid', 'settings.crowd_density', '"55%"', '"50%", "65%"',
@@ -1306,4 +1306,31 @@ test('profile labels, dialogs and errors use all 13 catalogs and keep stable opt
     assert.equal(state.profileError('profile-field:bad'), state.profileError('invalid-profile'))
   }
   await setLanguage('en', null)
+})
+
+test('ZvkVI: PC recommendations from pcsetup/rdna.rs read in Brazilian Portuguese', async () => {
+  await setLanguage('pt-BR', null)
+  try {
+    const cases = [
+      ['Windows Defender cache exclusion', 'Exclusão do cache no Windows Defender'],
+      ['Shader cache drive (NVMe SSD)', 'Disco do cache de shaders (SSD NVMe)'],
+      ['Adrenalin 26.11.2 (meets required 24.10.1+).', 'Adrenalin 26.11.2 (atende ao mínimo 24.10.1+).'],
+      ['Excluded via VODKA launcher: C:\\cache, C:\\AMD\\DxCache.', 'Excluído pelo launcher do ZvkVI: C:\\cache, C:\\AMD\\DxCache.'],
+      ['E: · Samsung 980 is an NVMe SSD — ideal for compiling and loading ~84,000 shader cache files.',
+        'E: · Samsung 980 é um SSD NVMe — ideal para compilar e carregar ~84.000 arquivos de cache de shaders.'],
+      ['D: is a mechanical HDD, which makes shader compilation very slow. Move the shader cache to an NVMe SSD (C:, E:).',
+        'D: é um HD mecânico, o que deixa a compilação de shaders muito lenta. Mova o cache de shaders para um SSD NVMe (C:, E:).'],
+      ['D: is a mechanical HDD, which makes shader compilation very slow. Move the shader cache to an SSD or NVMe SSD.',
+        'D: é um HD mecânico, o que deixa a compilação de shaders muito lenta. Mova o cache de shaders para um SSD ou SSD NVMe.'],
+    ]
+    for (const [source, expected] of cases) assert.equal(backendText(source), expected)
+    // The Rust messages are still worded as the patterns expect.
+    const rdna = read('../src-tauri/src/pcsetup/rdna.rs')
+    for (const fragment of ['Windows Defender cache exclusion', 'is a mechanical HDD, which makes shader compilation very slow. {hint}',
+      'Excluded via VODKA launcher: {}.', 'is an NVMe SSD — ideal for compiling and loading ~84,000 shader cache files.']) {
+      assert.ok(rdna.includes(fragment), fragment)
+    }
+  } finally {
+    await setLanguage('en', null)
+  }
 })

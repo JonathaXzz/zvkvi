@@ -331,12 +331,56 @@ pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), De
     if !(5..=MAX_DISPLACED).contains(&old.len()) {
         return Err(DetourError::Length(old.len()));
     }
-    if stub.len() > SLOT {
+    // SAFETY: as this function's contract.
+    unsafe { stub_over(target, old, stub, 0xE8, 0x90) }
+}
+
+/// Puts `stub` (position-independent code that leaves by a jump of its own,
+/// [`absolute_jump`], and never by coming back behind `target`) in a page of
+/// ours near `target` and writes a jump to it over the instructions `old`
+/// there (whole instructions, five bytes or more, traps over what is left of
+/// them). For a stretch of a function the stub stands in for whole, loops
+/// and all. On an error the code is as it was. As PengVIn's `jump_stub`.
+///
+/// # Safety
+/// `target` is mapped code whose bytes `old` are whole instructions that no
+/// branch from outside them enters but at their first; `stub` may run in
+/// their place and keeps every register the code it goes on to needs; no
+/// thread is executing those bytes (stubs go in before the title runs).
+pub unsafe fn jump_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), DetourError> {
+    // SAFETY: as this function's contract.
+    unsafe { stub_over(target, old, stub, 0xE9, 0xCC) }
+}
+
+/// `jmp [rip+0]` and the address it goes to: a jump of a stub's to anywhere,
+/// which touches no register.
+pub fn absolute_jump(to: usize) -> [u8; 14] {
+    let mut code = [0u8; JUMP_LEN];
+    code[..JUMP.len()].copy_from_slice(&JUMP);
+    code[JUMP.len()..].copy_from_slice(&(to as u64).to_le_bytes());
+    code
+}
+
+/// The most bytes of a stub.
+const MAX_STUB: usize = 256;
+
+/// # Safety
+/// As [`call_stub`] and [`jump_stub`].
+unsafe fn stub_over(target: usize, old: &[u8], stub: &[u8], opcode: u8, rest: u8) -> Result<(), DetourError> {
+    if old.len() < 5 {
+        return Err(DetourError::Length(old.len()));
+    }
+    if stub.is_empty() || stub.len() > MAX_STUB {
         return Err(DetourError::Length(stub.len()));
     }
+    // SAFETY: mapped code, by contract. Compared before a page is taken.
+    if unsafe { std::slice::from_raw_parts(target as *const u8, old.len()) } != old {
+        return Err(DetourError::OtherCode(target));
+    }
+    let room = stub.len().next_multiple_of(SLOT);
     let at = {
         let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
-        let serves = |&(page, used): &(usize, usize)| page.abs_diff(target) <= REACH && used + SLOT <= PAGE;
+        let serves = |&(page, used): &(usize, usize)| page.abs_diff(target) <= REACH && used + room <= PAGE;
         let index = match pages.iter().position(serves) {
             Some(index) => index,
             None => {
@@ -356,13 +400,83 @@ pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), De
             VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READ, &mut was);
             FlushInstructionCache(GetCurrentProcess(), (page + used) as *const _, stub.len());
         }
-        pages[index].1 = used + SLOT;
+        pages[index].1 = used + room;
         page + used
     };
     let to = i32::try_from(at as i64 - (target + 5) as i64).map_err(|_| DetourError::Reach(at))?;
-    let mut new = vec![0x90u8; old.len()];
-    new[0] = 0xE8;
+    let mut new = vec![rest; old.len()];
+    new[0] = opcode;
     new[1..5].copy_from_slice(&to.to_le_bytes());
     // SAFETY: as this function's contract.
     unsafe { patch(target, old, &new) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page near nothing in particular, holding `code`, that may run.
+    fn page(code: &[u8]) -> usize {
+        let page = crate::tls::near(0x1_0000_0000, 0).unwrap() as usize;
+        // SAFETY: a fresh page of ours, no code of which runs yet.
+        unsafe {
+            std::ptr::copy_nonoverlapping(code.as_ptr(), page as *mut u8, code.len());
+            let mut was = 0u32;
+            assert_ne!(VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READ, &mut was), 0);
+        }
+        page
+    }
+
+    fn call(at: usize, x: usize) -> usize {
+        // SAFETY: the tests' pages hold functions of one integer argument.
+        unsafe { std::mem::transmute::<usize, extern "system" fn(usize) -> usize>(at)(x) }
+    }
+
+    #[test]
+    fn a_called_stub_comes_back_behind_the_call() {
+        // sub rsp, 28h; nop x8; add rsp, 28h; ret
+        let mut code = [0x90u8; 17];
+        code[..4].copy_from_slice(&[0x48, 0x83, 0xEC, 0x28]);
+        code[12..].copy_from_slice(&[0x48, 0x83, 0xC4, 0x28, 0xC3]);
+        let at = page(&code);
+        // lea rax, [rcx+2Ah]; ret
+        // SAFETY: eight no-ops of the page above.
+        unsafe { call_stub(at + 4, &[0x90; 8], &[0x48, 0x8D, 0x41, 0x2A, 0xC3]) }.unwrap();
+        assert_eq!(call(at, 100), 142);
+    }
+
+    #[test]
+    fn a_stub_longer_than_a_slot_stands_in_for_a_long_stretch() {
+        // 24 bytes to stand in for, then `add rax, 1; ret` it goes on to.
+        let mut code = [0x90u8; 29];
+        code[24..].copy_from_slice(&[0x48, 0x83, 0xC0, 0x01, 0xC3]);
+        let at = page(&code);
+        // lea rax, [rcx+7]; no-ops past a slot's end; to the rest.
+        let mut stub = vec![0x48, 0x8D, 0x41, 0x07];
+        stub.resize(SLOT * 2, 0x90);
+        stub.extend(absolute_jump(at + 24));
+        // SAFETY: the page's own bytes.
+        unsafe { jump_stub(at, &[0x90; 24], &stub) }.unwrap();
+        assert_eq!(call(at, 10), 18);
+        // SAFETY: the page is mapped.
+        let after = unsafe { std::slice::from_raw_parts((at + 5) as *const u8, 19) };
+        assert!(after.iter().all(|&b| b == 0xCC));
+        // A second stub does not lie over the first.
+        let other = page(&[0x90, 0x90, 0x90, 0x90, 0x90, 0xC3]);
+        // SAFETY: as above.
+        unsafe { call_stub(other, &[0x90; 5], &[0x31, 0xC0, 0xC3]) }.unwrap();
+        assert_eq!((call(at, 1), call(other, 1)), (9, 0));
+    }
+
+    #[test]
+    fn other_code_is_left_as_it_is() {
+        let at = page(&[0x90; 16]);
+        // SAFETY: refused before anything is written.
+        unsafe {
+            assert!(matches!(jump_stub(at, &[0x91; 8], &[0xC3]), Err(DetourError::OtherCode(_))));
+            assert!(matches!(jump_stub(at, &[0x90; 4], &[0xC3]), Err(DetourError::Length(4))));
+            assert!(matches!(jump_stub(at, &[0x90; 8], &[0x90; 300]), Err(DetourError::Length(300))));
+            assert_eq!(std::slice::from_raw_parts(at as *const u8, 16), &[0x90; 16]);
+        }
+    }
 }

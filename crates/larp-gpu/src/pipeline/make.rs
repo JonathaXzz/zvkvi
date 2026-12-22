@@ -113,6 +113,8 @@ fn preload_no_depth_mode() -> PreloadNoDepthMode {
 const PRELOAD_UNSEEN_FLOOR_BYTES: u64 = 4 << 30;
 const PRELOAD_DRAWN_FLOOR_BYTES: u64 = 2 << 30;
 const PRELOAD_ALL_FLOOR_BYTES: u64 = 1536 << 20;
+/// Room above its floor at which a stopped preload group goes on.
+const PRELOAD_RESUME_BYTES: u64 = 1 << 30;
 
 fn preload_floor_for(mode: PreloadNoDepthMode, tier: u8) -> Option<u64> {
     match (mode, tier) {
@@ -232,24 +234,44 @@ impl PreloadChecks {
         figures: impl FnOnce() -> Option<(u64, u64)>,
     ) -> bool {
         let group = if tier == TIER_DRAWN { &self.drawn } else { &self.unseen };
-        if self.card_stopped.load(Ordering::Relaxed) || group.exhausted.load(Ordering::Relaxed) {
+        if self.card_stopped.load(Ordering::Relaxed) {
             return false;
         }
         const SAMPLE_STRIDE: u64 = 32;
-        if group.checks.fetch_add(1, Ordering::Relaxed).is_multiple_of(SAMPLE_STRIDE) {
+        let sampled = group.checks.fetch_add(1, Ordering::Relaxed).is_multiple_of(SAMPLE_STRIDE);
+        // ZvkVI: a group stopped at its floor starts again once the room is
+        // back with a margin, as larp-more-better's does (GPL-3.0). It used
+        // to stay stopped for the run, so one dip while the world loaded left
+        // every later pipeline to be made at its first draw, a pause while
+        // driving, with gigabytes free.
+        let stopped = group.exhausted.load(Ordering::Relaxed);
+        if stopped && !sampled {
+            return false;
+        }
+        if sampled {
             let headroom = memory();
-            if !headroom_allows_preload(headroom, floor) {
+            let (commit_mb, phys_mb) = headroom.map_or((0, 0), |(c, p)| (c >> 20, p >> 20));
+            let needed = if stopped { floor + PRELOAD_RESUME_BYTES } else { floor };
+            if (stopped && headroom.is_none()) || !headroom_allows_preload(headroom, needed) {
                 if !group.exhausted.swap(true, Ordering::Relaxed) {
-                    let (commit_mb, phys_mb) = headroom.map_or((0, 0), |(c, p)| (c >> 20, p >> 20));
                     tracing::info!(
                         tier,
                         floor_mb = floor >> 20,
                         avail_commit_mb = commit_mb,
                         avail_phys_mb = phys_mb,
-                        "pipelines: RAM headroom reached preload safety floor; remaining pipelines in this group will load on demand"
+                        "pipelines: RAM headroom reached preload safety floor; pipelines in this group load on demand until it is back"
                     );
                 }
                 return false;
+            }
+            if group.exhausted.swap(false, Ordering::Relaxed) {
+                tracing::info!(
+                    tier,
+                    floor_mb = floor >> 20,
+                    avail_commit_mb = commit_mb,
+                    avail_phys_mb = phys_mb,
+                    "pipelines: RAM headroom is back; this group's preloads go on"
+                );
             }
             let card = figures();
             if !card_allows_preload(card) {
@@ -794,6 +816,17 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         let skip_quad = p.base.is_some() && !p.lasting() && !quad_variant_waits();
         if !skip_quad && (!p.is_async_geometry() || wait_all_graphics()) {
             wait_for(p, frame);
+        } else if !skip_quad && geometry_budget_left(frame) && from_blob_soon(p) {
+            // ZvkVI: world geometry (a car, a building) whose pipeline was
+            // made before and left its blob on disk is made again here, in
+            // milliseconds, instead of its draws being dropped until one of
+            // the in-world workers gets to it (the car appeared a few frames
+            // late, in front of the player). [`geometry_budget_left`] keeps
+            // a frame's share of these small; it goes first as it is two
+            // atomics, and the blob lookup takes locks.
+            let started = Instant::now();
+            wait_for(p, frame);
+            GEOMETRY_SPENT_US.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
     } else {
         wait(p, frame);
@@ -802,6 +835,45 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         }
     }
     p.made.get()?.as_ref()
+}
+
+/// Whether `p` was made before and released with its blob on disk
+/// ([`Pending::make`]), so making it again takes a load, not a compile.
+fn from_blob_soon(p: &Pending) -> bool {
+    p.warmed.load(Ordering::Relaxed)
+        && super::manifest::expected(&p.key).is_some_and(|name| super::blobs::on_disk(&name))
+}
+
+/// The frame [`GEOMETRY_SPENT_US`] counts for, and the microseconds title
+/// threads spent in it making world geometry pipelines from their blobs.
+static GEOMETRY_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+static GEOMETRY_SPENT_US: AtomicU64 = AtomicU64::new(0);
+
+/// ZvkVI: what a frame may spend making world geometry pipelines from their
+/// blobs on title threads (`ZVKVI_GEOMETRY_WAIT_MS`, 6 by default, 0 drops
+/// their draws as before, 50 at most). Past it the rest go to the workers.
+fn geometry_wait_us() -> u64 {
+    static US: OnceLock<u64> = OnceLock::new();
+    *US.get_or_init(|| {
+        let ms = std::env::var("ZVKVI_GEOMETRY_WAIT_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(6)
+            .min(50);
+        tracing::info!(ms, "pipelines: world geometry made from its blob on the drawing thread, per frame (ZVKVI_GEOMETRY_WAIT_MS)");
+        ms * 1000
+    })
+}
+
+fn geometry_budget_left(frame: u64) -> bool {
+    let budget = geometry_wait_us();
+    if budget == 0 {
+        return false;
+    }
+    if GEOMETRY_FRAME.swap(frame, Ordering::Relaxed) != frame {
+        GEOMETRY_SPENT_US.store(0, Ordering::Relaxed);
+    }
+    GEOMETRY_SPENT_US.load(Ordering::Relaxed) < budget
 }
 
 /// `LARP_WAIT_PIPELINES=1` forces synchronous waits even on depth-tested world
@@ -2650,6 +2722,26 @@ mod tests {
         assert!(!allow(TIER_NO_DEPTH_SHADOW, 3 << 30));
         assert!(!allow(TIER_NO_DEPTH_OTHER, 8 << 30));
         assert!(allow(TIER_DRAWN, 3 << 30));
+    }
+
+    #[test]
+    fn a_stopped_group_goes_on_once_the_room_is_back_with_a_margin() {
+        let checks = PreloadChecks::new();
+        let floor = PRELOAD_DRAWN_FLOOR_BYTES;
+        // One stride of requests at `free` bytes: how many were let through.
+        let stride = |free: Option<u64>| {
+            (0..32).filter(|_| checks.allows(TIER_DRAWN, floor, || free.map(|f| (f, f)), || None)).count()
+        };
+        assert_eq!(stride(Some(floor)), 32);
+        assert_eq!(stride(Some(floor - 1)), 0);
+        // Back over the floor but inside the margin, or unknown: still stopped.
+        assert_eq!(stride(Some(floor + PRELOAD_RESUME_BYTES - 1)), 0);
+        assert_eq!(stride(None), 0);
+        assert_eq!(stride(Some(floor + PRELOAD_RESUME_BYTES)), 32);
+        // And it stops again at the floor.
+        assert_eq!(stride(Some(floor - 1)), 0);
+        // The card's stop is for the run: its memory is not given back.
+        assert!(!checks.allows(TIER_DRAWN, floor, || None, || Some((100, 61))) );
     }
 
     #[test]

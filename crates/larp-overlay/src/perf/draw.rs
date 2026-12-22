@@ -121,7 +121,7 @@ fn resolution(c: &mut Canvas, t: &Theme, r: Rect, render: Option<([u32; 2], [u32
     if let Some(([w, h], [ow, oh])) = render {
         let from = fit(&format!("{w}×{h}"), VALUE, (end - r.x) * 0.5);
         let x = left(c, r.x, y, &from, VALUE, t.fg);
-        let to = if crate::lang::chinese() { format!(" → {ow}×{oh}") } else { format!(" to {ow}×{oh}") };
+        let to = if crate::lang::chinese() || crate::lang::portuguese() { format!(" → {ow}×{oh}") } else { format!(" to {ow}×{oh}") };
         left(c, x, y, &fit(&to, LABEL, end - x), LABEL, t.muted);
     }
 }

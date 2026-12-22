@@ -16,7 +16,7 @@ import {
   settingValue,
   tx,
 } from '../render'
-import { playWhenDone, shadersReady } from '../preparation'
+import { ingestGameReadiness, mayStutter, playWhenDone, shadersReady } from '../preparation'
 import { ShaderStats } from '../shaderStats'
 import { state } from '../state'
 import { type LogLine, type ProcessKind } from '../types'
@@ -38,6 +38,7 @@ function ingestLogMetrics(line: LogLine): void {
   const text = line.text
   if (state.process?.active && state.process.kind === 'play') {
     updateFrameMetrics(state.telemetry, text)
+    ingestGameReadiness(text)
   }
   if (state.process?.active && state.process.kind === 'shaders' && state.shaderStats.ingest(text)) updateShaderDrawer()
 }
@@ -181,7 +182,7 @@ function updateFactsBar(): void {
   bar.hidden = state.tab !== 'System' || state.subTab !== 'Health'
   if (bar.hidden) return
   el('health-title')!.textContent = playHeading()[0]
-  el('health-note')!.textContent = shadersReady() ? '' : t('Preparing shaders first reduces stutter in new areas.')
+  el('health-note')!.textContent = mayStutter() ? t('Preparing shaders first reduces stutter in new areas.') : ''
   const html = renderFactsBarInner()
   if (lastFacts.get(bar) !== html) {
     replaceContent(bar, html)

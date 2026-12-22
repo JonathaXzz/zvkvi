@@ -2025,7 +2025,7 @@ dependencies = [
 
 [[package]]
 name = "larp-launcher"
-version = "1.5.0-pre.1"
+version = "1.0.8"
 dependencies = [
  "anyhow",
  "larp-core",

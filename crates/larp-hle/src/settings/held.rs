@@ -15,8 +15,18 @@
 //! | `tree_tessellation_enabled` | off unless set | flickering trees, heavy GPU load | set it `on` |
 //!
 //! `LARP_ULTRA_HOLDS=0` turns every hold off at once.
+//!
+//! ZvkVI also raises one default the other way ([`TEX_UPGRADES`]): the
+//! title streams in 5 texture upgrades a frame on this console, which at 30
+//! to 60 frames a second leaves a city block in its coarsest levels for
+//! seconds after a turn. larp-more-better's presets run 20 (PS5 Pro) and 40
+//! (high end). A value set in the settings, or `LARP_TEX_UPGRADES_DEFAULT=0`,
+//! is left alone.
 
 use std::sync::OnceLock;
+
+/// Texture upgrades a frame while `max_tex_upgrades_per_frame` is not set.
+const TEX_UPGRADES: f64 = 20.0;
 
 /// Which holds are lifted (each `true` lets its setting run as asked).
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -27,6 +37,8 @@ pub(super) struct Free {
     pub thin: bool,
     pub local: bool,
     pub tree_tessellation: bool,
+    /// The title's own number of texture upgrades a frame.
+    pub tex_upgrades: bool,
 }
 
 impl Free {
@@ -37,6 +49,7 @@ impl Free {
         thin: true,
         local: true,
         tree_tessellation: true,
+        tex_upgrades: true,
     };
 
     fn from(var: impl Fn(&str) -> Option<String>) -> Free {
@@ -59,6 +72,7 @@ impl Free {
             thin: on("LARP_THIN_LIGHT_ABOVE_RETAIL"),
             local: on("LARP_RT_LOCAL_SHADOWS_ABOVE_RETAIL"),
             tree_tessellation: false,
+            tex_upgrades: off("LARP_TEX_UPGRADES_DEFAULT"),
         }
     }
 }
@@ -92,6 +106,14 @@ pub(super) fn value_with(
         _ => None,
     };
     let held = match key {
+        "max_tex_upgrades_per_frame"
+            if !free.tex_upgrades && written.is_none() && title.is_some_and(|t| t > 0.0 && t < TEX_UPGRADES) =>
+        {
+            Some((
+                TEX_UPGRADES,
+                "max_tex_upgrades_per_frame raised to 20 so textures sharpen sooner while driving (LARP_TEX_UPGRADES_DEFAULT=0 keeps the title's own)",
+            ))
+        }
         "tree_tessellation_enabled" if !free.tree_tessellation && written.is_none() => Some((
             0.0,
             "tree_tessellation_enabled off unless set (it can flicker and adds heavy GPU load; set it on to use it)",
@@ -146,7 +168,23 @@ mod tests {
         thin: false,
         local: false,
         tree_tessellation: false,
+        tex_upgrades: false,
     };
+
+    #[test]
+    fn texture_upgrades_are_raised_only_while_unset() {
+        let v = |w, t, free| value_with("max_tex_upgrades_per_frame", w, t, free);
+        assert_eq!(v(None, Some(5.0), HELD), Some(20.0));
+        // A choice of the player's stands, lower or higher.
+        assert_eq!(v(Some(5.0), Some(5.0), HELD), Some(5.0));
+        assert_eq!(v(Some(40.0), Some(5.0), HELD), Some(40.0));
+        // More than ours is never lowered; 0 or unknown is left alone.
+        assert_eq!(v(None, Some(40.0), HELD), None);
+        assert_eq!(v(None, Some(0.0), HELD), None);
+        assert_eq!(v(None, None, HELD), None);
+        let off = Free::from(|name| (name == "LARP_TEX_UPGRADES_DEFAULT").then(|| "0".into()));
+        assert_eq!(v(None, Some(5.0), off), None);
+    }
 
     #[test]
     fn retail_values_that_break_the_picture_are_held() {

@@ -43,8 +43,96 @@ fn sleep_spin_split(wait: Duration) -> (Duration, Duration) {
     }
 }
 
-/// Hybrid sleep + `SPIN_MARGIN` spin tail wait; returns immediately when
-/// `wait` is zero.
+/// Final spin after this thread's own high-resolution timer, which wakes far
+/// closer to its time than a plain `sleep()` ([`timer`]).
+const TIMER_MARGIN: Duration = Duration::from_micros(600);
+
+/// Relative due time in negative 100 ns units and a finite guard in ms;
+/// `None` for a wait the timer must not be armed with (zero would be an
+/// absolute time, and the guard must never be `INFINITE`).
+fn timer_request(coarse: Duration) -> Option<(i64, u32)> {
+    let ticks = i64::try_from(coarse.as_nanos().div_ceil(100)).ok()?;
+    let guard = u32::try_from(coarse.as_millis()).ok()?.checked_add(50)?;
+    (ticks != 0 && guard != u32::MAX).then_some((-ticks, guard))
+}
+
+/// One reused high-resolution timer per waiting thread, from VODKA 0.9.0-rc.4
+/// (GPL-3.0-or-later): the spin that ends a frame wait drops from 1.5 to
+/// 0.6 ms, which is a core's time given back to the title's own threads on
+/// every frame under the cap. `LARP_FRAME_WAITABLE_TIMER=0` returns to the
+/// plain sleep.
+mod timer {
+    use super::{Instant, timer_request};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, SYNCHRONIZATION_SYNCHRONIZE,
+        SetWaitableTimer, TIMER_MODIFY_STATE, WaitForSingleObject,
+    };
+
+    // Per thread: a shared timer could be set again under another waiter.
+    thread_local! {
+        static TIMER: Option<OwnedHandle> = open();
+    }
+
+    pub(super) fn enabled() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            !matches!(
+                std::env::var("LARP_FRAME_WAITABLE_TIMER").unwrap_or_default().trim().to_ascii_lowercase().as_str(),
+                "0" | "off" | "false" | "no"
+            )
+        })
+    }
+
+    fn open() -> Option<OwnedHandle> {
+        // SAFETY: an unnamed auto-reset timer with default security.
+        let raw = unsafe {
+            CreateWaitableTimerExW(
+                std::ptr::null(),
+                std::ptr::null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_MODIFY_STATE | SYNCHRONIZATION_SYNCHRONIZE,
+            )
+        };
+        // SAFETY: a fresh handle with this one owner, closed with the thread.
+        (!raw.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(raw) })
+    }
+
+    /// Blocks until about `wake`; false when the timer could not be used, so
+    /// the caller sleeps the usual way.
+    pub(super) fn sleep_until(wake: Instant) -> bool {
+        TIMER
+            .try_with(|timer| {
+                let Some(timer) = timer else { return false };
+                let coarse = wake.saturating_duration_since(Instant::now());
+                if coarse.is_zero() {
+                    return true;
+                }
+                let Some((due, guard)) = timer_request(coarse) else { return false };
+                let handle = timer.as_raw_handle();
+                // SAFETY: the timer is this thread's own and lives past the
+                // wait; `due` is copied by the call and there is no callback.
+                unsafe {
+                    SetWaitableTimer(handle, &due, 0, None, std::ptr::null(), 0) != 0
+                        && WaitForSingleObject(handle, guard) == WAIT_OBJECT_0
+                }
+            })
+            .unwrap_or(false)
+    }
+}
+
+/// Sleeps through all but the end of `wait` on this thread's own timer and
+/// leaves the last [`TIMER_MARGIN`] to the caller, who counts it on a clock of
+/// its own; nothing when the timer is off or the wait is that short.
+pub(crate) fn sleep_most_of(wait: Duration) {
+    let Some(coarse) = wait.checked_sub(TIMER_MARGIN) else { return };
+    if !coarse.is_zero() && timer::enabled() {
+        timer::sleep_until(Instant::now() + coarse);
+    }
+}
+
+/// Hybrid sleep + spin tail wait; returns immediately when `wait` is zero.
 fn sleep_then_spin(wait: Duration) {
     if wait.is_zero() {
         return;
@@ -52,7 +140,9 @@ fn sleep_then_spin(wait: Duration) {
     let Some(deadline) = Instant::now().checked_add(wait) else {
         return;
     };
-    let (coarse, _) = sleep_spin_split(wait);
+    let timed = timer::enabled() && (wait <= TIMER_MARGIN || timer::sleep_until(deadline - TIMER_MARGIN));
+    let left = if timed { Duration::ZERO } else { deadline.saturating_duration_since(Instant::now()) };
+    let (coarse, _) = sleep_spin_split(left);
     if !coarse.is_zero() {
         std::thread::sleep(coarse);
     }
@@ -197,8 +287,9 @@ fn resolve_interval(asked_us: u32, min_us: u64, live: Live, frame: u64) -> Durat
         0 => SIXTIETH,
         // The title asks for 60 Hz at boot and on later display commits
         // whatever its own cap. A cap above 60 (120) holds against them;
-        // taking the slower of the two would fall back to 60.
-        16_667 if min_us != 0 && min_us < SIXTIETH_US => Duration::from_micros(min_us),
+        // taking the slower of the two would fall back to 60. Past 120 the
+        // same holds for its 120 Hz mode, the fastest it has of its own.
+        16_667 | 8_333 if min_us != 0 && min_us < u64::from(asked_us) => Duration::from_micros(min_us),
         us => Duration::from_micros(u64::from(us)),
     };
     // Keep slower requests (for example 30 fps during a cutscene).
@@ -464,6 +555,37 @@ mod tests {
         // Returning to 60 or to the title's own value stops the override.
         assert_eq!(resolve_interval(16_667, fps_interval_us(60), none, 300), SIXTIETH);
         assert_eq!(resolve_interval(16_667, 0, none, 400), SIXTIETH);
+    }
+
+    #[test]
+    fn caps_past_120_hold_against_the_titles_own_modes() {
+        for (fps, us) in [(144, 6_944), (165, 6_061), (180, 5_556), (200, 5_000), (240, 4_167)] {
+            let min = fps_interval_us(fps);
+            assert_eq!(min, us);
+            let tick = Duration::from_micros(us);
+            for asked in [16_667, 8_333, us as u32, 4_166] {
+                assert_eq!(resolve_interval(asked, min, Live::default(), 0), tick, "{fps} asked {asked}");
+            }
+            // A 30 FPS cutscene is still the title's own.
+            assert_eq!(resolve_interval(33_333, min, Live::default(), 0), Duration::from_micros(33_333));
+        }
+        // At 60 a 120 Hz request stays under the cap.
+        assert_eq!(resolve_interval(8_333, SIXTIETH_US, Live::default(), 0), SIXTIETH);
+    }
+
+    #[test]
+    fn the_frame_timer_never_arms_an_absolute_or_endless_wait() {
+        assert_eq!(timer_request(Duration::ZERO), None);
+        assert_eq!(timer_request(Duration::MAX), None);
+        assert_eq!(timer_request(Duration::from_nanos(1)), Some((-1, 50)));
+        assert_eq!(timer_request(Duration::from_millis(8)), Some((-80_000, 58)));
+        // The deadline is never left early, whichever wait was used.
+        for us in [200, 900, 4_167, 8_333] {
+            let wait = Duration::from_micros(us);
+            let t0 = Instant::now();
+            sleep_then_spin(wait);
+            assert!(t0.elapsed() >= wait);
+        }
     }
 
     #[test]

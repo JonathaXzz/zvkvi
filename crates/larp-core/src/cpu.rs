@@ -195,6 +195,9 @@ pub struct CpuProfile {
     pub arch: Microarch,
     pub topology: Topology,
     pub simd: SimdTier,
+    /// ZvkVI: the largest level-3 cache one group of cores shares, in MiB
+    /// (0: not told). 64 or more on AMD is a 3D V-Cache part ([`CpuProfile::x3d`]).
+    pub l3_mib: u32,
 }
 
 /// The CPU's compute, in Zen 3 core equivalents.
@@ -272,6 +275,12 @@ impl Tuning {
 }
 
 impl CpuProfile {
+    /// ZvkVI: an AMD part with 3D V-Cache on its cores (Ryzen 7 5700X3D,
+    /// 5800X3D, 7800X3D, 9800X3D; the V-Cache die of a 7950X3D).
+    pub fn x3d(&self) -> bool {
+        self.vendor == Vendor::Amd && self.l3_mib >= 64
+    }
+
     /// The compute of these cores.
     pub fn compute(&self) -> Compute {
         let t = &self.topology;
@@ -325,6 +334,14 @@ impl CpuProfile {
         if t.e_cores >= 4 {
             in_world += 1;
         }
+        // ZvkVI: an 8-core-or-more 3D V-Cache part takes one more. Its 96 MB
+        // level 3 holds a compiling worker's working set beside the title's
+        // (a world pipeline missing in play is a car or a building drawn
+        // late), and its cores run at a lower clock, so the title leaves
+        // more of each one idle. `LARP_IN_WORLD_PIPELINE_WORKERS` sets it.
+        if self.x3d() && t.p_cores >= 8 {
+            in_world += 1;
+        }
         let in_world = in_world.min(4);
         let in_world_requested = (in_world + 1).clamp(2, 4);
 
@@ -352,7 +369,7 @@ impl CpuProfile {
         let c = self.compute();
         let t = &self.topology;
         format!(
-            "{} | {:?} (family {:#x} model {:#x}) | {}P+{}E cores, {} threads{} | {:?} | compute {:.1} ({:?})",
+            "{} | {:?} (family {:#x} model {:#x}) | {}P+{}E cores, {} threads{} | {:?} | L3 {} MiB{} | compute {:.1} ({:?})",
             if self.brand.is_empty() {
                 "unknown CPU"
             } else {
@@ -366,6 +383,8 @@ impl CpuProfile {
             t.logical,
             if t.known { "" } else { " (guessed)" },
             self.simd,
+            self.l3_mib,
+            if self.x3d() { " (3D V-Cache)" } else { "" },
             c.total(),
             c.tier(),
         )
@@ -417,6 +436,7 @@ pub fn detect() -> CpuProfile {
         t.logical = logical;
         p.topology = t;
     }
+    p.l3_mib = os_l3_mib().unwrap_or(0);
     p
 }
 
@@ -506,6 +526,7 @@ fn identify(logical: usize) -> CpuProfile {
         arch: Microarch::classify(vendor, family, model),
         topology: Topology::guessed(logical, threads_per_core),
         simd: simd_tier(),
+        l3_mib: 0,
     }
 }
 
@@ -519,6 +540,7 @@ fn identify(logical: usize) -> CpuProfile {
         arch: Microarch::Unknown,
         topology: Topology::guessed(logical, 1),
         simd: SimdTier::Baseline,
+        l3_mib: 0,
     }
 }
 
@@ -574,6 +596,59 @@ fn os_topology() -> Option<Topology> {
 #[cfg(not(windows))]
 fn os_topology() -> Option<Topology> {
     None
+}
+
+/// ZvkVI: the largest level-3 cache in MiB, from the OS's cache records.
+#[cfg(windows)]
+fn os_l3_mib() -> Option<u32> {
+    unsafe extern "system" {
+        fn GetLogicalProcessorInformationEx(
+            relationship: i32,
+            buffer: *mut u8,
+            length: *mut u32,
+        ) -> i32;
+    }
+    const RELATION_CACHE: i32 = 2;
+    let mut len = 0u32;
+    // SAFETY: a null buffer with length 0 asks for the size needed.
+    unsafe { GetLogicalProcessorInformationEx(RELATION_CACHE, std::ptr::null_mut(), &mut len) };
+    if len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; len as usize];
+    // SAFETY: `buf` holds `len` writable bytes.
+    if unsafe { GetLogicalProcessorInformationEx(RELATION_CACHE, buf.as_mut_ptr(), &mut len) } == 0 {
+        return None;
+    }
+    buf.truncate(len as usize);
+    parse_l3_records(&buf)
+}
+
+#[cfg(not(windows))]
+fn os_l3_mib() -> Option<u32> {
+    None
+}
+
+/// Reads `RelationCache` records: `Relationship` (u32), `Size` (u32), then
+/// `CACHE_RELATIONSHIP`: `Level` (u8), `Associativity` (u8), `LineSize`
+/// (u16), `CacheSize` (u32, bytes), ... The largest level 3, in MiB.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_l3_records(buf: &[u8]) -> Option<u32> {
+    let mut largest = None;
+    let mut at = 0usize;
+    while at + 16 <= buf.len() {
+        let rel = u32::from_le_bytes(buf[at..at + 4].try_into().ok()?);
+        let size = u32::from_le_bytes(buf[at + 4..at + 8].try_into().ok()?) as usize;
+        if size < 16 || at + size > buf.len() {
+            break;
+        }
+        if rel == 2 && buf[at + 8] == 3 {
+            let bytes = u32::from_le_bytes(buf[at + 12..at + 16].try_into().ok()?);
+            largest = largest.max(Some(bytes >> 20));
+        }
+        at += size;
+    }
+    largest
 }
 
 /// Reads `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX` records of
@@ -650,6 +725,7 @@ mod tests {
                 known: true,
             },
             simd: SimdTier::Avx2,
+            l3_mib: 0,
         }
     }
 
@@ -675,6 +751,39 @@ mod tests {
         assert_eq!(Microarch::classify(Vendor::Intel, 6, 0xBE), Unknown); // Alder Lake-N
         assert_eq!(Microarch::classify(Vendor::Intel, 6, 0x3C), Unknown); // Haswell
         assert_eq!(Microarch::classify(Vendor::Other, 6, 0x9E), Unknown);
+    }
+
+    #[test]
+    fn x3d_parts_take_one_more_in_world_worker() {
+        // Ryzen 7 5700X3D: 8 Zen 3 cores, 16 threads, 96 MiB of L3.
+        let mut x3d = cpu(Microarch::Zen3, 8, 0, true);
+        let plain = x3d.tuning();
+        assert_eq!(plain.in_world, 2);
+        x3d.vendor = Vendor::Amd;
+        x3d.l3_mib = 96;
+        assert!(x3d.x3d());
+        let t = x3d.tuning();
+        assert_eq!(t.in_world, 3);
+        assert_eq!(t.in_world_requested, 4);
+        assert_eq!(t.compile_steady, plain.compile_steady);
+        // 32 MiB of L3 (a 5800X) is no 3D V-Cache part.
+        x3d.l3_mib = 32;
+        assert!(!x3d.x3d());
+    }
+
+    #[test]
+    fn reads_the_largest_l3() {
+        let mut buf = Vec::new();
+        for (level, size) in [(1u8, 32u32 << 10), (2, 512 << 10), (3, 96 << 20)] {
+            let mut rec = vec![0u8; 48];
+            rec[..4].copy_from_slice(&2u32.to_le_bytes());
+            rec[4..8].copy_from_slice(&48u32.to_le_bytes());
+            rec[8] = level;
+            rec[12..16].copy_from_slice(&size.to_le_bytes());
+            buf.extend(rec);
+        }
+        assert_eq!(parse_l3_records(&buf), Some(96));
+        assert_eq!(parse_l3_records(&[]), None);
     }
 
     #[test]

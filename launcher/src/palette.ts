@@ -38,24 +38,24 @@ export const PALETTE_PRESETS: PalettePreset[] = [
   {
     id: 'ember',
     backendPreset: 'ember',
-    name: 'VODKA',
-    tagline: 'Dark volcanic charcoal & orange',
+    name: 'ZVK',
+    tagline: 'Black & neon red',
     scheme: 'dark',
     tokens: {
-      bg: '#0c0b0a',
-      'bg-elevated': '#141210',
-      surface: '#1c1917',
-      'surface-hover': '#26221f',
-      border: '#2a2522',
-      'border-strong': '#433b35',
-      fg: '#f5f2ee',
-      'fg-muted': '#a89f96',
-      'fg-subtle': '#736a62',
-      accent: '#f97316',
-      'accent-fg': '#140900',
-      ok: '#4ade80',
-      warn: '#fbbf24',
-      danger: '#f87171',
+      bg: '#070707',
+      'bg-elevated': '#0f0e0e',
+      surface: '#171515',
+      'surface-hover': '#231718',
+      border: '#2a1c1d',
+      'border-strong': '#552226',
+      fg: '#f7f3f3',
+      'fg-muted': '#b6a6a7',
+      'fg-subtle': '#7d6b6c',
+      accent: '#e8141c',
+      'accent-fg': '#ffffff',
+      ok: '#3ddc84',
+      warn: '#ffb020',
+      danger: '#ff5a5a',
     },
   },
   {
@@ -345,5 +345,5 @@ export function formatCssTokensSnippet(theme: Theme): string {
   const active = getPreset(detectActivePreset(theme))
   const resolved = resolveEffectiveTokens(theme)
   const lines = THEME_TOKENS.map(({ key }) => `  --${key}: ${resolved[key]};`)
-  return `/* VODKA Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
+  return `/* ZvkVI Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
 }

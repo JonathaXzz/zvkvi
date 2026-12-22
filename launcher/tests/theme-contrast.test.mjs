@@ -27,7 +27,7 @@ function readable(label, foreground, background) {
 
 test('both pickers offer six named presets that need no saved overrides', () => {
   assert.deepEqual(PALETTE_PRESETS.map(({ id, name }) => [id, name]), [
-    ['ember', 'VODKA'], ['obsidian', 'Obsidian'], ['paper', 'Paper'],
+    ['ember', 'ZVK'], ['obsidian', 'Obsidian'], ['paper', 'Paper'],
     ['vice', 'Vice'], ['ocean', 'Ocean'], ['leonida', 'Leonida'],
   ])
   for (const { id, tokens, scheme } of PALETTE_PRESETS) {

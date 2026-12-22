@@ -106,7 +106,7 @@ pub struct Paths {
     pub cache_dir: PathBuf,
     pub bindings: PathBuf,
     pub shader_replace: PathBuf,
-    /// Extra mods folder (`LARP_MODS_DIR`), searched before `mods` beside vodka.exe.
+    /// Extra mods folder (`LARP_MODS_DIR`), searched before `mods` beside ZvkVI-Motor.exe.
     pub mods_dir: PathBuf,
 }
 
@@ -173,6 +173,8 @@ pub struct LaunchOptions {
     pub perf_overlay: bool,
     pub hide_pipeline_banner: bool,
     pub auto_minimize: bool,
+    /// ZvkVI: "Playing Grand Theft Auto VI" on Discord while the game runs (`discord`).
+    pub discord_presence: bool,
     pub auto_runtimes: bool,
     pub game_language: String,
     pub ultrawide: bool,
@@ -183,6 +185,9 @@ pub struct LaunchOptions {
     pub weather_fix: bool,
     /// Restore missing rainfall during free roam.
     pub rain_fix: bool,
+    /// ZvkVI, from Pinga 1.4.7: global illumination low/medium/high with ultra's lighting grid
+    /// (`LARP_GI_FINE_GRID`): no blotches of indirect light crawling in interiors.
+    pub gi_fine_grid: bool,
     pub gpu_crash_diagnostics: bool,
     #[serde(flatten, with = "ds_input")]
     pub ds_input: PlayStationInput,
@@ -207,6 +212,13 @@ pub struct LaunchOptions {
     pub graphics_override: bool,
     /// Extra environment variables for the game, after the launcher's own.
     pub custom_env: BTreeMap<String, String>,
+    /// ZvkVI: `dx12` (Windows' own Direct3D 12) or `vulkan`, the experimental
+    /// route through the `vulkan` folder beside the core (`ZVKVI_GRAPHICS_API`).
+    pub graphics_api: String,
+    /// ZvkVI: which devices the game hears: `auto` (keyboard, mouse and
+    /// controllers), `kbm` (keyboard and mouse only) or `pad` (controllers
+    /// only) (`ZVKVI_INPUT_MODE`).
+    pub input_mode: String,
 }
 
 impl LaunchOptions {
@@ -222,6 +234,7 @@ impl LaunchOptions {
             game_language: defaults.game_language,
             disable_native_mods: defaults.disable_native_mods,
             auto_minimize: defaults.auto_minimize,
+            discord_presence: defaults.discord_presence,
             auto_runtimes: defaults.auto_runtimes,
             gpu_crash_diagnostics: defaults.gpu_crash_diagnostics,
             pipeline_workers: defaults.pipeline_workers,
@@ -229,6 +242,8 @@ impl LaunchOptions {
             diagnostic_mode: defaults.diagnostic_mode,
             cpu_optimized: defaults.cpu_optimized,
             custom_env: defaults.custom_env,
+            graphics_api: defaults.graphics_api,
+            input_mode: defaults.input_mode,
             ..self.clone()
         }
     }
@@ -244,6 +259,7 @@ impl LaunchOptions {
             game_language: local.game_language.clone(),
             disable_native_mods: local.disable_native_mods,
             auto_minimize: local.auto_minimize,
+            discord_presence: local.discord_presence,
             auto_runtimes: local.auto_runtimes,
             gpu_crash_diagnostics: local.gpu_crash_diagnostics,
             pipeline_workers: local.pipeline_workers,
@@ -251,6 +267,8 @@ impl LaunchOptions {
             diagnostic_mode: local.diagnostic_mode,
             cpu_optimized: local.cpu_optimized,
             custom_env: local.custom_env.clone(),
+            graphics_api: local.graphics_api.clone(),
+            input_mode: local.input_mode.clone(),
             ..self.clone()
         }
     }
@@ -277,6 +295,7 @@ impl Default for LaunchOptions {
             perf_overlay: false,
             hide_pipeline_banner: false,
             auto_minimize: true,
+            discord_presence: true,
             auto_runtimes: true,
             game_language: "auto".into(),
             ultrawide: false,
@@ -286,6 +305,7 @@ impl Default for LaunchOptions {
             async_compute: true,
             weather_fix: false,
             rain_fix: false,
+            gi_fine_grid: true,
             gpu_crash_diagnostics: false,
             ds_input: PlayStationInput::Auto,
             ds_triggers: true,
@@ -302,6 +322,8 @@ impl Default for LaunchOptions {
             graphics_preset: String::new(),
             graphics_override: false,
             custom_env: BTreeMap::new(),
+            graphics_api: "dx12".into(),
+            input_mode: "auto".into(),
         }
     }
 }
@@ -341,6 +363,10 @@ pub(crate) const DLSS_INT8_MODES: &[&str] = &[
 ];
 // This core prepares shaders only, or shaders and pipelines (no Balanced).
 pub(crate) const PREPARE_MODES: &[&str] = &["full", "fast"];
+/// ZvkVI: the graphics routes the core takes (`ZVKVI_GRAPHICS_API`).
+pub(crate) const GRAPHICS_APIS: &[&str] = &["dx12", "vulkan"];
+/// ZvkVI: the input modes the core takes (`ZVKVI_INPUT_MODE`).
+pub(crate) const INPUT_MODES: &[&str] = &["auto", "kbm", "pad"];
 pub(crate) const MAX_BUDGET_MB: u64 = u64::MAX >> 20;
 pub(crate) const MAX_CACHE_GB: u64 = u64::MAX >> 30;
 
@@ -354,7 +380,7 @@ pub const SUPPORTED_GAME_LANGUAGES: &[&str] = &[
     "pl-PL", "ko-KR", "zh-CN", "zh-TW",
 ];
 
-pub const SUPPORTED_OVERLAY_LANGUAGES: &[&str] = &["auto", "en", "zh-CN"];
+pub const SUPPORTED_OVERLAY_LANGUAGES: &[&str] = &["auto", "en", "pt-BR", "zh-CN"];
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -496,6 +522,14 @@ impl Config {
                     config.launch.prepare_mode = "full".into();
                     dirty = true;
                 }
+                if !GRAPHICS_APIS.contains(&config.launch.graphics_api.as_str()) {
+                    config.launch.graphics_api = "dx12".into();
+                    dirty = true;
+                }
+                if !INPUT_MODES.contains(&config.launch.input_mode.as_str()) {
+                    config.launch.input_mode = "auto".into();
+                    dirty = true;
+                }
                 // The old Mods switch is the launch option now (`LARP_NO_MODS`).
                 if !config.mods.enabled {
                     config.mods.enabled = true;
@@ -594,6 +628,14 @@ impl Config {
         ensure!(
             PREPARE_MODES.contains(&options.prepare_mode.as_str()),
             "Choose a supported shader preparation mode"
+        );
+        ensure!(
+            GRAPHICS_APIS.contains(&options.graphics_api.as_str()),
+            "Choose DirectX 12 or Vulkan"
+        );
+        ensure!(
+            INPUT_MODES.contains(&options.input_mode.as_str()),
+            "Choose an input mode"
         );
         ensure!(
             options.graphics_preset.is_empty()
@@ -762,7 +804,8 @@ fn check_runner_names(path: &Path, resolved: Option<&Path>) -> Result<()> {
             );
             ensure!(
                 !name.eq_ignore_ascii_case("vodka-launcher.exe")
-                    && !name.eq_ignore_ascii_case("larp-launcher.exe"),
+                    && !name.eq_ignore_ascii_case("larp-launcher.exe")
+                    && !name.eq_ignore_ascii_case("ZvkVI.exe"),
                 LAUNCHER
             );
         }
@@ -847,7 +890,7 @@ fn migrate_core_for_build(paths: &mut Paths, beside: Option<&Path>, build: &str)
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.eq_ignore_ascii_case("larp.exe"));
     if is_legacy_name && let Some(parent) = paths.larp_exe.parent() {
-        let sibling = parent.join("vodka.exe");
+        let sibling = parent.join("ZvkVI-Motor.exe");
         if replacement(&sibling) {
             paths.larp_exe = sibling;
             return true;
@@ -856,7 +899,7 @@ fn migrate_core_for_build(paths: &mut Paths, beside: Option<&Path>, build: &str)
     if (paths.larp_exe.as_os_str().is_empty() || !paths.larp_exe.is_file())
         && let Some(dir) = beside
     {
-        let beside_vodka = dir.join("vodka.exe");
+        let beside_vodka = dir.join("ZvkVI-Motor.exe");
         if replacement(&beside_vodka) {
             paths.larp_exe = beside_vodka;
             return true;
@@ -894,7 +937,7 @@ mod tests {
         assert!(check_runner_names(game, Some(alias)).is_err());
         assert!(check_runner_names(alias, Some(launcher)).is_err());
         assert!(check_runner_names(launcher, None).is_err());
-        assert!(check_runner_names(alias, Some(Path::new("vodka.exe"))).is_ok());
+        assert!(check_runner_names(alias, Some(Path::new("ZvkVI-Motor.exe"))).is_ok());
     }
 
     #[test]
@@ -1074,7 +1117,7 @@ mod tests {
     #[test]
     fn release_migration_never_persists_an_unverified_replacement() {
         let dir = tempfile::tempdir().unwrap();
-        let bundled = dir.path().join("vodka.exe");
+        let bundled = dir.path().join("ZvkVI-Motor.exe");
         let current = "926b76cb0a93-20261215054955";
         for name in ["missing.exe", "larp.exe"] {
             let original = dir.path().join(name);
@@ -1108,7 +1151,7 @@ mod tests {
     fn migrates_legacy_larp_exe_to_vodka_exe() {
         let dir = tempfile::tempdir().unwrap();
         let legacy = dir.path().join("larp.exe");
-        let vodka = dir.path().join("vodka.exe");
+        let vodka = dir.path().join("ZvkVI-Motor.exe");
         fs::write(&legacy, b"old").unwrap();
         fs::write(
             &vodka,

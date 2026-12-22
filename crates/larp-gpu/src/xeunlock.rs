@@ -172,9 +172,9 @@ fn write_raw(ptr: *const u8, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Unlock `module` (the HMODULE of `libxess_fg.dll`) for `frames` interpolated
-/// frames (2 = 3x, 3 = 4x). Returns the provider build name on success; on
-/// any mismatch or write failure all earlier writes are restored and an error
-/// explains what did not fit.
+/// frames (2 = 3x, 3 = 4x, 5 = experimental 6x). Returns the provider build
+/// name on success; on any mismatch or write failure all earlier writes are
+/// restored and an error explains what did not fit.
 pub(crate) fn apply(module: *mut c_void, frames: u32) -> Result<&'static str, String> {
     if module.is_null() {
         return Err("libxess_fg.dll module handle is null".to_owned());

@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use larp_game::settings::{Page, Setting, Target};
 
 use super::controls::Id;
-use super::{tr, zh};
+use super::{pt, tr, zh};
 use crate::modules::gameinput::mnk;
 use crate::settings::definitions;
 
@@ -374,6 +374,9 @@ pub(super) fn words(key: &str) -> Words {
     if zh::enabled() && let Some((label, about)) = zh::setting(key) {
         return Words { label, about };
     }
+    if pt::enabled() && let Some((label, about)) = pt::setting(key) {
+        return Words { label, about };
+    }
     if let Some((label, about)) = plain(key) {
         return Words { label, about };
     }
@@ -410,7 +413,7 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
             _ => zh::choice(text).into(),
         };
     }
-    Cow::Borrowed(match (key, text) {
+    let english: &'static str = match (key, text) {
         ("panel_position", "top-left") => "Top left",
         ("panel_position", "top-right") => "Top right",
         ("panel_position", "bottom-left") => "Bottom left",
@@ -459,7 +462,11 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
         (_, "very high") => "Very high",
         (_, "ultra") => "Ultra",
         _ => text,
-    })
+    };
+    if pt::enabled() {
+        return pt::shown(english).map_or_else(|| pt::choice(english).into(), Cow::Borrowed);
+    }
+    Cow::Borrowed(english)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -583,7 +590,7 @@ mod tests {
             indices.sort_unstable();
             assert_eq!(indices, (0..def.choices.len()).collect::<Vec<_>>(), "{}", def.key);
         }
-        if zh::enabled() {
+        if zh::enabled() || pt::enabled() {
             return;
         }
         let steps = |key: &str| {

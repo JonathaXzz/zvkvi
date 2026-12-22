@@ -92,7 +92,7 @@ pub(super) fn sync_latest_og_shaders(
                 Ok(())
             } else {
                 anyhow::bail!(
-                    "Missing 'shader-replace' folder next to vodka.exe ({}) and could not download the latest OG VODKA shaders: {error:#}",
+                    "Missing 'shader-replace' folder next to ZvkVI-Motor.exe ({}) and could not download the latest OG VODKA shaders: {error:#}",
                     dir.display()
                 );
             }
@@ -355,7 +355,7 @@ impl Runner {
                 "==================== SESSION START (unix={unix_now}) ====================\n\
                  launcher: {} (build {})\n\
                  hardware: gpu={} (VRAM {}) | driver={} | cores={} | cpu={} ({}, {}P+{}E, compute {:.1}, {}) | os={}\n\
-                 options: console={} res={} diag={} async_compute={} lazy_pipelines={} workers={} weather_fix={} mfg={}",
+                 options: console={} res={} diag={} async_compute={} api={} input={} lazy_pipelines={} workers={} weather_fix={} mfg={}",
                 env!("CARGO_PKG_VERSION"),
                 env!("VODKA_BUILD_ID"),
                 hardware.gpu.as_deref().unwrap_or("unknown"),
@@ -373,6 +373,8 @@ impl Runner {
                 config.launch.resolution,
                 config.launch.diagnostic_mode,
                 config.launch.async_compute,
+                config.launch.graphics_api,
+                config.launch.input_mode,
                 config.launch.lazy_pipelines,
                 config.launch.subrender_workers,
                 config.launch.weather_fix,
@@ -424,7 +426,15 @@ impl Runner {
             for line in crate::diagnostics::startup_gpu_lines(&hardware) {
                 output.note(line);
             }
+            // ZvkVI: Discord presence while the game runs (as in Pinga).
+            let presence = kind == Kind::Play && config.launch.discord_presence;
+            if presence {
+                crate::discord::start();
+            }
             let result = runner.run(&ctx, first, &config, &root, nvidia, &mut output);
+            if presence {
+                crate::discord::stop();
+            }
             let mut safe_next = false;
             if !runner.active.lock().unwrap().cancelled
                 && let Ok(report) = &result
@@ -834,6 +844,11 @@ impl Runner {
             if disconnected && exit.is_none() {
                 thread::sleep(Duration::from_millis(60));
             }
+        }
+        // ZvkVI: the session's time, for the home page.
+        if output.status.kind == Kind::Play {
+            use tauri::Manager;
+            crate::playtime::record(&output.app.state::<crate::Launcher>().base, started);
         }
         Ok(RunReport {
             exit: exit.unwrap(),

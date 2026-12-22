@@ -17,7 +17,7 @@ function fixture() {
   const packages = [pkg('core', 'Verified'), pkg('fx', 'Installed'), pkg('extra', 'Missing')]
   const check = (status, id) => ({ status, id, title: id, detail: 'Details' })
   const s = {
-    config: { paths: { larpExe: '/install/vodka.exe' } },
+    config: { paths: { larpExe: '/install/ZvkVI-Motor.exe' } },
     packages, runtimesChecked: true,
     hardware: { logicalCores: 12, os: 'Example OS', vramBytes: 8 * 2 ** 30, gpu: 'Example GPU' },
     setupChecks: [check('ok', 'passed'), check('info', 'note'),

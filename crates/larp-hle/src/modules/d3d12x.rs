@@ -39,7 +39,14 @@ fn host_gpu_failed(what: &str) -> ! {
 /// folder of the cache) across runs, and its compiled pipelines beside it
 /// (`pipelines`).
 pub fn use_shader_cache(dir: std::path::PathBuf) {
-    larp_gpu::pipeline::use_pipeline_cache(dir.with_file_name("pipelines"));
+    use_shader_cache_beside(dir, "pipelines");
+}
+
+/// [`use_shader_cache`] with the pipelines in `pipelines` beside the
+/// translations (ZvkVI: `pipelines-vulkan` on the Vulkan route, whose
+/// driver blobs the Direct3D 12 route cannot use, and the reverse).
+pub fn use_shader_cache_beside(dir: std::path::PathBuf, pipelines: &str) {
+    larp_gpu::pipeline::use_pipeline_cache(dir.with_file_name(pipelines));
     larp_gpu::shader_cache::use_shader_cache(dir);
 }
 

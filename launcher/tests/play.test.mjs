@@ -10,10 +10,11 @@ import { launcherScript, statements } from './launcher-source.mjs'
 const names = ['runtimeInstallStatus', 'runtimePercent', 'selectedFrameGenProvider', 'frameGenProvider', 'launchHook', 'selectedLaunchHook', 'getFieldDimState', 'runAction',
   'showFirstRun', 'requiredSetupFailure', 'firstRunReady', 'firstRunPlayHint', 'firstRunSubtitle',
   'settingValue', 'formatChoiceLabel', 'beginPreparation', 'finishPreparation',
-  'setPlayWhenDone', 'playWhenDone', 'preparationInputs', 'preparationPaths', 'shadersReady', 'isPlaying',
+  'setPlayWhenDone', 'playWhenDone', 'preparationInputs', 'preparationPaths', 'shadersReady',
+  'rememberReady', 'restoreReady', 'ingestGameReadiness', 'mayStutter', 'isPlaying',
   'playHeading', 'statusText', 'activityText', 'updateTopbarLiveChip', 'updateActionbar', 'updateShaderDrawer', 'runtimeNote', 'dlssFgStackState',
   'requestPlayAfterFocus', 'renderFactsBarInner']
-const variables = ['TITLE_CASE', 'activeInputs', 'preparedInputs', 'launchAfter', 'focusAfterStart']
+const variables = ['TITLE_CASE', 'readyKey', 'activeInputs', 'preparedInputs', 'launchAfter', 'focusAfterStart']
 const parts = statements.filter(node =>
   (ts.isFunctionDeclaration(node) && names.includes(node.name?.text)) ||
   (ts.isVariableStatement(node) && variables.includes(node.declarationList.declarations[0].name.getText())))
@@ -59,6 +60,35 @@ test('Play when done is consumed once and only a successful current run establis
   assert.equal(s.finishPreparation(), false)
   s.values.depth_of_field = 'off'
   assert.equal(s.shadersReady(), false)
+})
+
+test('a game that made every pipeline establishes readiness, which the next start of this version remembers', () => {
+  const line = '[stderr] 2026-12-22T03:59:25Z  INFO larp_gpu::pipeline::make: pipelines: every queued one is made, the title gets its input made=107653'
+  const storage = new Map()
+  const start = (appVersion, lazyPipelines = false) => {
+    const s = fixture()
+    s.boot = { appVersion }
+    s.localStorage = { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) }
+    s.config.launch.lazyPipelines = lazyPipelines
+    s.restoreReady()
+    return s
+  }
+  const first = start('1.0.7')
+  assert.equal(first.shadersReady(), false)
+  // The game makes them all before it gives control: no stutter to warn of.
+  assert.equal(first.mayStutter(), false)
+  assert.equal(first.ingestGameReadiness('pipelines: RAM headroom is back'), false)
+  assert.equal(first.ingestGameReadiness(line), true)
+  assert.equal(first.shadersReady(), true)
+
+  assert.equal(start('1.0.7').shadersReady(), true)
+  assert.equal(start('1.0.8').shadersReady(), false)
+
+  storage.clear()
+  const lazy = start('1.0.7', true)
+  assert.equal(lazy.mayStutter(), true)
+  assert.equal(lazy.ingestGameReadiness(line), false)
+  assert.equal(lazy.shadersReady(), false)
 })
 
 test('cancelling, failure, compatibility, incomplete output and changed paths never auto-launch', () => {

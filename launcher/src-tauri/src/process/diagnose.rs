@@ -448,7 +448,7 @@ mod primary_tests {
         // Only a fail-fast exit defers to an exception of another code.
         assert_eq!(primary_exception(0xc000_0005, &tail), None);
         assert_eq!(primary_exception(101, &tail), None);
-        let own = "unhandled exception 0xc0000409 at vodka.exe+0x10";
+        let own = "unhandled exception 0xc0000409 at ZvkVI-Motor.exe+0x10";
         assert_eq!(primary_exception(0xc000_0409, own), None);
         // First-chance and quoted headers are never the fault.
         for text in [

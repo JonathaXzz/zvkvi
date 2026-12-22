@@ -632,6 +632,7 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[
             c("20", 20.0), c("25", 25.0), c("30", 30.0), c("35", 35.0), c("40", 40.0),
             c("45", 45.0), c("50", 50.0), c("55", 55.0), c("60", 60.0), c("120", 120.0),
+            c("144", 144.0), c("165", 165.0), c("180", 180.0), c("200", 200.0), c("240", 240.0),
         ],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
@@ -809,9 +810,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
-        about: "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR is 2x; XeSS is 2x to 4x, on NVIDIA/AMD with libxess_fg.dll 1.3.1.78 from XeSS SDK 3.0.2; while XeSS generates, the count changes at once). Needs DLSS, FSR or XeSS upscaling.",
+        about: "Pictures generated between the title's frames: one, two, three or five to each (2x to 4x, or an experimental 6x; FSR is 2x; DLSS is 2x to 4x; XeSS is 2x to 4x and the experimental 6x, on NVIDIA/AMD with libxess_fg.dll 1.3.1.78 from XeSS SDK 3.0.2; while XeSS generates, the count changes at once). 6x is XeSS only and much heavier on the GPU. Needs DLSS, FSR or XeSS upscaling.",
         target: Target::FrameGeneration,
-        choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0)],
+        choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0), c("6x", 5.0)],
         when: When::Now,
         env: Some("LARP_FRAME_GENERATION"),
     },
@@ -819,7 +820,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card), or Intel XeSS (2x-4x, on NVIDIA/AMD with libxess_fg.dll 1.3.1.78; libxess_fg.dll + libxell.dll in xess\\ beside vodka.exe; takes effect on restart).",
+        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card), or Intel XeSS (2x-4x and an experimental 6x, on NVIDIA/AMD with libxess_fg.dll 1.3.1.78; libxess_fg.dll + libxell.dll in xess\\ beside vodka.exe; takes effect on restart).",
         target: Target::FrameGenerator,
         choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
         when: When::Now,
@@ -1267,11 +1268,13 @@ mod tests {
     }
 
     #[test]
-    fn frame_rate_offers_120_as_a_u32_cap_with_matching_text() {
+    fn frame_rate_offers_up_to_240_as_a_u32_cap_with_matching_text() {
         let def = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
         assert_eq!(def.target, Target::Field { at: 0x660, kind: Kind::U32 });
         assert_eq!(def.env, Some("LARP_FRAME_RATE"));
-        assert_eq!(def.choices.last().map(|c| (c.text, c.value)), Some(("120", 120.0)));
+        assert_eq!(def.choices.last().map(|c| (c.text, c.value)), Some(("240", 240.0)));
+        assert!(def.choices.iter().any(|c| c.text == "120"));
+        assert!(def.choices.is_sorted_by(|a, b| a.value < b.value));
         for c in def.choices {
             assert_eq!(c.text.parse::<f64>().unwrap(), c.value);
             assert_eq!(c.value.fract(), 0.0);

@@ -915,6 +915,11 @@ fn store() -> Option<&'static Mutex<LiveStore>> {
     static STORE: OnceLock<Option<Mutex<LiveStore>>> = OnceLock::new();
     STORE
         .get_or_init(|| {
+            // ZvkVI: controller only (`super::input_mode`): no binding, no mouse.
+            if super::input_mode() == super::InputMode::Controller {
+                tracing::info!("mouse and keyboard: off (input mode: controller only)");
+                return None;
+            }
             if std::env::var("LARP_MNK")
                 .ok()
                 .and_then(|v| flag(&v))
@@ -1911,6 +1916,19 @@ static SWALLOWED: AtomicU32 = AtomicU32::new(0);
 pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
     if let Some(handled) = settings_message(hwnd, message, wparam, lparam) {
         return Some(handled);
+    }
+    // ZvkVI: controller only, the cursor is hidden over the game (outside
+    // the title's menus and map, where it is theirs) as it is while the
+    // look holds the mouse.
+    if super::input_mode() == super::InputMode::Controller
+        && !MENU_OPEN.load(Relaxed)
+        && message == wm::WM_SETCURSOR
+        && (lparam & 0xFFFF) as u32 == wm::HTCLIENT
+        && crate::mouselook::ui_mode() == UiMode::None
+    {
+        // SAFETY: a plain Win32 call on the window's thread.
+        unsafe { wm::SetCursor(std::ptr::null_mut()) };
+        return Some(1);
     }
     if !enabled() {
         return None;

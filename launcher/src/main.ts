@@ -61,7 +61,7 @@ import { applyConsoleProfile, applyPreset, smartFrameGeneration } from './graphi
 import { clearTrimUndo } from './vram-fit'
 import { refreshSettings, saveConfig, saveTitleSetting } from './persistence'
 import { el, formatTimestamp } from './render'
-import { beginPreparation, finishPreparation } from './preparation'
+import { beginPreparation, finishPreparation, restoreReady } from './preparation'
 import { applyUiScale, writeUiScale } from './scale'
 import {
   app,
@@ -111,6 +111,8 @@ import './shell.css'
 import './redesign.css'
 import './brand-dawn.css'
 import './rdna.css'
+// ZvkVI's look comes last so it wins over the inherited sheets.
+import './zvkvi.css'
 import { showRow, stepRow } from './pages/settings/selector'
 
 function wireEvents(): void {
@@ -570,6 +572,7 @@ async function main(): Promise<void> {
   state.boot = await invoke<Bootstrap>('bootstrap')
   state.config = state.boot.config.linux ? structuredClone(state.boot.config) : state.boot.config
   state.config.rememberWindowState ??= true
+  restoreReady()
   state.firstRunPending = state.boot.firstRun
   if (state.firstRunPending) state.tab = 'Play'
   await setLanguage(state.config.language, state.boot.systemLanguage).catch(() => setLanguage('en', null))

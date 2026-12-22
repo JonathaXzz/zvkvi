@@ -675,7 +675,7 @@ mod tests {
         }
     }
 
-    const EXE: &str = r"D:\VODKA\vodka.exe";
+    const EXE: &str = r"D:\VODKA\ZvkVI-Motor.exe";
 
     #[test]
     fn states_are_classified_separately() {
@@ -964,7 +964,7 @@ mod tests {
             (DxrBackupState::Applied, Prior::LocalOff)
         );
         assert!(backup.restorable(EXE, &store.read(EXE)));
-        assert!(!backup.restorable(r"D:\Other\vodka.exe", &store.read(EXE)));
+        assert!(!backup.restorable(r"D:\Other\ZvkVI-Motor.exe", &store.read(EXE)));
         assert_eq!(
             classify(RtMode::Hardware, TierQuery::Tier(11), &store.read(EXE)).kind,
             DxrKind::Supported
@@ -1189,7 +1189,7 @@ mod tests {
             ));
             assert!(!backup.restored(EXE, &Drs::NoProfile { global: None }));
             assert!(!backup.restored(EXE, &Drs::NotApplicable));
-            assert!(!backup.restored(r"D:\Other\vodka.exe", &Drs::Profile(profile(saved))));
+            assert!(!backup.restored(r"D:\Other\ZvkVI-Motor.exe", &Drs::Profile(profile(saved))));
             let mut renamed = profile(saved);
             renamed.name = "other".into();
             assert!(!backup.restored(EXE, &Drs::Profile(renamed)), "{prior:?}");
@@ -1225,7 +1225,7 @@ mod tests {
 
     #[test]
     fn another_runners_outstanding_restore_point_is_never_replaced() {
-        const OLD: &str = r"E:\Old VODKA\vodka.exe";
+        const OLD: &str = r"E:\Old VODKA\ZvkVI-Motor.exe";
         let old = DxrBackup {
             version: 1,
             operation: "old".into(),
@@ -1384,7 +1384,7 @@ mod tests {
             assert!(!backup.restored(EXE, &unread()));
         }
         // A repair for this runner is refused while the old point's owner is unread.
-        const OLD: &str = r"E:\Old VODKA\vodka.exe";
+        const OLD: &str = r"E:\Old VODKA\ZvkVI-Motor.exe";
         let mut store = Mock::new(Some(0), 1);
         store.others.push((OLD.into(), unread()));
         let old = DxrBackup {
@@ -1433,7 +1433,7 @@ mod tests {
             dxr_check(
                 &classify(RtMode::Hardware, tier, drs),
                 gpu,
-                "vodka.exe",
+                "ZvkVI-Motor.exe",
                 drs,
                 repair,
                 false,
@@ -1473,7 +1473,7 @@ mod tests {
             (Status::Bad, Some("Review fix"), true, false)
         );
         assert!(
-            bad.detail.contains("\"larp\"") && bad.detail.contains("vodka.exe"),
+            bad.detail.contains("\"larp\"") && bad.detail.contains("ZvkVI-Motor.exe"),
             "{}",
             bad.detail
         );
@@ -1497,7 +1497,7 @@ mod tests {
         let restored = dxr_check(
             &classify(RtMode::Hardware, TierQuery::Tier(11), &none),
             gpu,
-            "vodka.exe",
+            "ZvkVI-Motor.exe",
             &none,
             false,
             true,

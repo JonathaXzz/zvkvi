@@ -7831,6 +7831,11 @@ impl State {
         } else {
             None
         };
+        // Before the arguments are looked at: the wait advances the list's
+        // indirect epoch, so nothing cached from before it is used again.
+        if kind != DISPATCH && draws_distant_windows(&p.stages) && window_fence_enabled() {
+            crate::barriers::wait(list, crate::barriers::Wait::WindowMask);
+        }
         let exempt = based
             .and(p.stages.first())
             .and_then(|stage| crate::indirect::bounded(stage.shader.hash.as_str()));
@@ -8142,6 +8147,35 @@ fn split_report(frames: f64) {
         over as f64 / frames,
         if over == 0 { "none".to_owned() } else { format!("{tag:08x}") },
     );
+}
+
+/// The distant windows' emissive mask, by its pixel program's own hash.
+const DISTANT_WINDOWS: &str = "a09dcf112c9345a7";
+
+/// Whether a pipeline draws the distant windows' emissive mask, whose
+/// arguments and instances their culling writes
+/// ([`crate::barriers::Wait::WindowMask`]).
+fn draws_distant_windows(stages: &[crate::pipeline::host::Stage]) -> bool {
+    stages.iter().any(|s| is_distant_windows(&s.shader.stage, &s.shader.hash))
+}
+
+fn is_distant_windows(stage: &str, hash: &str) -> bool {
+    hash == DISTANT_WINDOWS && stage == "pixel"
+}
+
+fn window_fence_setting(value: Option<&str>) -> bool {
+    value.map(str::trim) != Some("0")
+}
+
+/// `LARP_WINDOW_FENCE=0` leaves the distant windows to the title's barriers.
+#[cold]
+fn window_fence_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = window_fence_setting(std::env::var("LARP_WINDOW_FENCE").ok().as_deref());
+        tracing::info!(on, "distant windows: barrier before their indirect draws (LARP_WINDOW_FENCE)");
+        on
+    })
 }
 
 type HostSignatures = Vec<((u32, u32), ID3D12CommandSignature)>;
@@ -8788,6 +8822,25 @@ fn clamp_direct_dispatch(groups: [u32; 3], has_group_base: bool) -> ([u32; 3], b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_distant_windows_pixel_program_waits_for_its_culling() {
+        assert!(is_distant_windows("pixel", "a09dcf112c9345a7"));
+        for (stage, hash) in [
+            ("vertex", "a09dcf112c9345a7"),
+            ("compute", "a09dcf112c9345a7"),
+            ("pixel", "a09dcf112c9345a6"),
+            ("pixel", ""),
+        ] {
+            assert!(!is_distant_windows(stage, hash), "{stage} {hash}");
+        }
+        for on in [None, Some(""), Some("1"), Some("junk")] {
+            assert!(window_fence_setting(on), "{on:?}");
+        }
+        for off in ["0", " 0 \n"] {
+            assert!(!window_fence_setting(Some(off)), "{off:?}");
+        }
+    }
 
     #[test]
     fn direct_dispatches_stay_within_the_group_limit() {

@@ -222,7 +222,7 @@ fn report_uses_validated_settings_and_verified_release_stamp_without_running_it(
     paths.data_dir = base.join("data");
     paths.cache_dir = base.join("cache");
     paths.game_dir = base.join("game");
-    paths.larp_exe = base.join("vodka.exe");
+    paths.larp_exe = base.join("ZvkVI-Motor.exe");
     config.launch.mfg_unlocker = base.join("private-dll-name.dll");
     let settings = settings::path(&paths.data_dir);
     fs::create_dir_all(settings.parent().unwrap()).unwrap();

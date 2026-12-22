@@ -148,6 +148,53 @@ impl PadState {
     }
 }
 
+/// ZvkVI: which devices the title hears (`ZVKVI_INPUT_MODE`, the launcher's
+/// "Input mode" row, read once at the start): both, as before (`auto`), the
+/// keyboard and mouse only (`kbm`: the pads are read and dropped, nothing
+/// rumbles, no PlayStation effects), or the pads only (`pad`: `bindings.ini`
+/// is off, the title gets no key and the mouse neither looks nor clicks).
+/// The layer's own keys (F10 menu, F9 panel, F11) work in every mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputMode {
+    Auto,
+    KeyboardMouse,
+    Controller,
+}
+
+fn parse_input_mode(raw: Option<&str>) -> InputMode {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("kbm" | "mnk" | "keyboard" | "mouse" | "keyboard-mouse" | "keyboard_mouse") => InputMode::KeyboardMouse,
+        Some("pad" | "gamepad" | "controller" | "joystick") => InputMode::Controller,
+        _ => InputMode::Auto,
+    }
+}
+
+/// The run's [`InputMode`].
+pub fn input_mode() -> InputMode {
+    static MODE: LazyLock<InputMode> = LazyLock::new(|| {
+        let mode = parse_input_mode(std::env::var("ZVKVI_INPUT_MODE").ok().as_deref());
+        match mode {
+            InputMode::Auto => {}
+            InputMode::KeyboardMouse => tracing::info!("input mode: keyboard and mouse only, the pads are ignored (ZVKVI_INPUT_MODE)"),
+            InputMode::Controller => tracing::info!("input mode: controller only, the keyboard and mouse reach only the layer's menu keys (ZVKVI_INPUT_MODE)"),
+        }
+        mode
+    });
+    *MODE
+}
+
+#[test]
+fn the_input_mode_takes_the_launchers_words_and_defaults_to_both() {
+    assert_eq!(parse_input_mode(None), InputMode::Auto);
+    assert_eq!(parse_input_mode(Some("auto")), InputMode::Auto);
+    assert_eq!(parse_input_mode(Some("")), InputMode::Auto);
+    assert_eq!(parse_input_mode(Some(" KBM ")), InputMode::KeyboardMouse);
+    assert_eq!(parse_input_mode(Some("keyboard")), InputMode::KeyboardMouse);
+    assert_eq!(parse_input_mode(Some("pad")), InputMode::Controller);
+    assert_eq!(parse_input_mode(Some("Controller")), InputMode::Controller);
+    assert_eq!(parse_input_mode(Some("bogus")), InputMode::Auto);
+}
+
 /// The kind of device the player used last, for live auto-switching prompts
 /// (`LARP_PROMPTS=auto`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +255,11 @@ pub fn xinput_connected() -> bool {
 /// dynamic light bar and USB PadHaptics hooks (ported from larpcity/larp
 /// #1525/#1380/#1672). Call once the title is mapped, before it runs.
 pub fn install_dualsense_triggers() {
+    // ZvkVI: keyboard and mouse only, no pad is read: none gets effects.
+    if input_mode() == InputMode::KeyboardMouse {
+        tracing::info!("adaptive triggers and haptics: not placed (input mode: keyboard and mouse only)");
+        return;
+    }
     #[cfg(windows)]
     {
         playstation::install_hook();
@@ -295,7 +347,8 @@ impl Packets {
             );
             self.down[slot] = down;
         }
-        if pad.pressed() {
+        // Keyboard and mouse only: a pad's press changes nothing.
+        if pad.pressed() && input_mode() != InputMode::KeyboardMouse {
             menumouse::on_pad_activity();
             if !HOST_PAD_USED.load(Ordering::Relaxed) {
                 HOST_PAD_USED.store(true, Ordering::Relaxed);
@@ -821,7 +874,8 @@ impl Hub {
     /// the last time, on every host pad: they are all the one pad's.
     fn rumble(&self) {
         let wanted = self.rumble.swap(0, Ordering::Relaxed);
-        if wanted & RUMBLE_SET != 0 {
+        // Keyboard and mouse only: the pads lying there stay still.
+        if wanted & RUMBLE_SET != 0 && input_mode() != InputMode::KeyboardMouse {
             let (low, high) = ((wanted >> 16) as u16, wanted as u16);
             let mut rumbler = lock(&self.rumbler);
             for slot in 0..PADS {
@@ -854,10 +908,18 @@ impl Hub {
             stats::poll_host(wait, typed.elapsed());
             (pads, ps_slots, keys)
         };
+        // ZvkVI: keyboard and mouse only, the host's pads are read (the
+        // source keeps its own state) and dropped here.
+        let mode = input_mode();
+        let pads: [Option<PadState>; PADS] =
+            if mode == InputMode::KeyboardMouse { std::array::from_fn(|_| None) } else { pads };
         // Native Windows HID PlayStation fallback (USB + Bluetooth, zero SDL3 required):
         // if SDL3 didn't already open a PlayStation pad, merge native HID DualSense/DS4 input.
         let sdl_has_ps = ps_slots.iter().any(|&p| p);
-        let hid_ps_pad = if sdl_has_ps || playstation::mode() == playstation::Mode::Off {
+        let hid_ps_pad = if sdl_has_ps
+            || playstation::mode() == playstation::Mode::Off
+            || mode == InputMode::KeyboardMouse
+        {
             PS_IDS.lock().unwrap_or_else(|e| e.into_inner()).clear();
             None
         } else {
@@ -898,6 +960,9 @@ impl Hub {
         }
         let (pad, keys) = menu_input(host_pad, perf_key(keys));
         let keys = alert_key(keys);
+        // ZvkVI: controller only, the layer's own keys were served above;
+        // the title hears no key (and `mnk` is off: no binding, no mouse).
+        let keys = if mode == InputMode::Controller { Vec::new() } else { keys };
         // A full push at 25% no longer clears pressed()'s threshold. Use
         // the original reading for prompt arbitration even with keys held.
         let pad_pressed = pad.is_some_and(|p| p.pressed());

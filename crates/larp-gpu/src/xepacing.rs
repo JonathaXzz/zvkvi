@@ -52,6 +52,10 @@ const PRESENT_THUNK_EXPECTED: [u8; THUNK_SIZE] = [
 const SAMPLE_COUNT: usize = 15;
 const SCHED_LOG_LIMIT: i32 = 12;
 const STATS_WINDOW_NS: i64 = 5_000_000_000;
+/// A gap between two burst starts longer than this (under 4 real frames a
+/// second) is a stall (loading, alt-tab, a hitch), not a frame: it is not
+/// taken as a sample, so the pacing does not stretch the next bursts by it.
+const MAX_PERIOD_NS: i64 = 250_000_000;
 
 type PresentFn = unsafe extern "system" fn(*mut c_void, u32, u32, u64, *mut c_void, *mut c_void, u64) -> i64;
 type SchedFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u8, *mut c_void, u32) -> u8;
@@ -231,7 +235,7 @@ fn report_stats(s: &State) {
 }
 
 fn push_period(s: &mut State, ns: i64) {
-    if ns <= 0 {
+    if ns <= 0 || ns > MAX_PERIOD_NS {
         return;
     }
     s.samples[s.sample_pos as usize] = ns;
@@ -278,7 +282,36 @@ unsafe fn note_frame(s: &mut State, index: u64, count: u64, now_qpc: i64) {
     }
 }
 
+/// When generated frame `index` (1..=`count`) of the burst that started at
+/// `burst_qpc` should go out. On time it is its own slot, `index` intervals
+/// after the burst start. Late (the provider's work ran past the slot), the
+/// frames left are spread evenly up to the last frame's slot instead of
+/// going out back to back: at 6x the slots are short, and one late frame
+/// would otherwise clump the rest of the burst behind it. Past the last slot
+/// they go out at once.
+fn slot_target(burst_qpc: i64, interval_qpc: i64, index: u64, count: u64, now_qpc: i64) -> i64 {
+    let index = index.clamp(1, count.max(1));
+    let ideal = burst_qpc + interval_qpc * index as i64;
+    if now_qpc <= ideal {
+        return ideal;
+    }
+    let end = burst_qpc + interval_qpc * count as i64;
+    if now_qpc >= end {
+        return now_qpc;
+    }
+    let left = (count - index + 1) as i64;
+    now_qpc + (end - now_qpc) / left
+}
+
+/// Waits for a generated frame's time. At 3x and up the waits of a burst are
+/// most of a real frame, and polling the clock through them held a processor
+/// busy the whole time: all but the end is slept on a high-resolution timer
+/// (`LARP_FRAME_WAITABLE_TIMER=0` polls as before).
 fn wait_until(freq: i64, target_qpc: i64) {
+    let left = ns_from_qpc(freq, target_qpc.saturating_sub(now_qpc()));
+    if let Ok(left @ 1..) = u64::try_from(left) {
+        crate::frame::sleep_most_of(std::time::Duration::from_nanos(left));
+    }
     let mut now = now_qpc();
     let yield_below = qpc_from_ns(freq, 200_000);
     while now < target_qpc {
@@ -311,7 +344,6 @@ unsafe fn pace_frame(index: u64, count: u64) {
         if s.period_ns <= 0 || s.interval_qpc <= 0 {
             return;
         }
-        s.target_qpc = now + s.interval_qpc;
         if !s.logged_first_burst {
             s.logged_first_burst = true;
             tracing::info!(
@@ -321,12 +353,10 @@ unsafe fn pace_frame(index: u64, count: u64) {
                 (s.period_ns / multiplier) as f64 / 1_000_000.0,
             );
         }
-    } else {
-        if s.interval_qpc <= 0 {
-            return;
-        }
-        s.target_qpc += s.interval_qpc;
+    } else if s.interval_qpc <= 0 {
+        return;
     }
+    s.target_qpc = slot_target(s.last_burst_qpc, s.interval_qpc, index, count, now);
 
     // If a hitch has already put us a whole frame behind, give up on this
     // burst rather than stalling the present thread trying to catch up.
@@ -653,12 +683,18 @@ fn now_qpc() -> i64 {
     v
 }
 
+// In i128: a gap of a few hours (a paused or minimised game) times 1e9
+// overflows i64 and would wrap into a bogus period.
 fn ns_from_qpc(freq: i64, delta: i64) -> i64 {
-    if freq > 0 { (delta * 1_000_000_000i64) / freq } else { 0 }
+    if freq > 0 { saturate(i128::from(delta) * 1_000_000_000 / i128::from(freq)) } else { 0 }
 }
 
 fn qpc_from_ns(freq: i64, ns: i64) -> i64 {
-    if freq > 0 { (ns * freq) / 1_000_000_000i64 } else { 0 }
+    if freq > 0 { saturate(i128::from(ns) * i128::from(freq) / 1_000_000_000) } else { 0 }
+}
+
+fn saturate(v: i128) -> i64 {
+    v.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
 }
 
 fn ms_from_qpc(freq: i64, qpc: i64) -> f64 {
@@ -779,6 +815,22 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, AtomicUsize};
 
+    #[test]
+    fn a_generated_frame_never_leaves_before_its_time_and_a_past_one_does_not_wait() {
+        let mut freq = 0i64;
+        // SAFETY: a valid out pointer.
+        unsafe { QueryPerformanceFrequency(&mut freq) };
+        let start = now_qpc();
+        wait_until(freq, start - freq);
+        wait_until(freq, i64::MIN);
+        assert!(ms_from_qpc(freq, now_qpc() - start) < 50.0);
+        for ns in [100_000, 700_000, 11_000_000] {
+            let target = now_qpc() + qpc_from_ns(freq, ns);
+            wait_until(freq, target);
+            assert!(now_qpc() >= target, "{ns}");
+        }
+    }
+
     static SAW_A2: AtomicU64 = AtomicU64::new(0);
     static SAW_A3: AtomicU64 = AtomicU64::new(0);
     static SAW_A4: AtomicU64 = AtomicU64::new(0);
@@ -847,6 +899,47 @@ mod tests {
         let freq = 10_000_000i64;
         assert_eq!(ns_from_qpc(freq, 100), 10_000);
         assert_eq!(qpc_from_ns(freq, 10_000), 100);
+    }
+
+    #[test]
+    fn qpc_conversions_do_not_overflow_long_gaps() {
+        let freq = 10_000_000i64;
+        // Ten hours of counter ticks.
+        let ten_hours = 36_000 * freq;
+        assert_eq!(ns_from_qpc(freq, ten_hours), 36_000_000_000_000);
+        assert_eq!(qpc_from_ns(freq, 36_000_000_000_000), ten_hours);
+    }
+
+    #[test]
+    fn stall_periods_are_not_samples() {
+        let mut s = State::new();
+        push_period(&mut s, 16_000_000);
+        push_period(&mut s, MAX_PERIOD_NS + 1);
+        assert_eq!(s.sample_count, 1);
+        assert_eq!(s.period_ns, 16_000_000);
+    }
+
+    #[test]
+    fn on_time_frames_take_their_slots() {
+        // 6x: 5 generated frames, 1000-tick interval.
+        for index in 1..=5 {
+            assert_eq!(slot_target(0, 1000, index, 5, 0), 1000 * index as i64);
+        }
+    }
+
+    #[test]
+    fn late_frames_spread_up_to_the_last_slot() {
+        // Frame 2 is due at 2000 but it is 3000: frames 2..=5 share 3000..5000.
+        assert_eq!(slot_target(0, 1000, 2, 5, 3000), 3500);
+        // Then frame 3, due at 3000, comes at 3500: 3..=5 share 3500..5000.
+        assert_eq!(slot_target(0, 1000, 3, 5, 3500), 4000);
+        // The last frame keeps its own slot.
+        assert_eq!(slot_target(0, 1000, 5, 5, 4500), 5000);
+    }
+
+    #[test]
+    fn frames_past_the_last_slot_go_out_at_once() {
+        assert_eq!(slot_target(0, 1000, 3, 5, 6000), 6000);
     }
 }
 

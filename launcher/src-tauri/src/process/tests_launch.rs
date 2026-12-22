@@ -57,7 +57,7 @@ fn truekeys_requires_both_loaders_and_the_ini() {
     let original = game.join("amd_fidelityfx_loader_xbox_original.dll");
     let loader = game.join("amd_fidelityfx_loader_xbox.dll");
     let check = |dir: &Path, expected: bool| {
-        let mut child = command("vodka.exe");
+        let mut child = command("ZvkVI-Motor.exe");
         assert_eq!(
             apply_truekeys_compat(&mut child, Kind::Play, dir, None),
             expected
@@ -108,7 +108,7 @@ fn truekeys_preserves_user_overrides_and_skips_non_play_commands() {
         (Kind::Profile, None),
         (Kind::Shaders, None),
     ] {
-        let mut child = command("vodka.exe");
+        let mut child = command("ZvkVI-Motor.exe");
         assert!(!apply_truekeys_compat(
             &mut child,
             kind,
@@ -125,7 +125,7 @@ fn title_executable_is_never_the_runner_for_play_or_preparation() {
     let root = temp.path();
     let mut cfg = shader_config(root);
     let folder = cfg.paths.game_dir.clone();
-    for name in ["vodka.exe", "larp.exe", "my-runtime.exe"] {
+    for name in ["ZvkVI-Motor.exe", "larp.exe", "my-runtime.exe"] {
         let runner = folder.join(name);
         fs::write(&runner, b"runner").unwrap();
         assert_eq!(runtime_dir(&runner).unwrap(), folder);
@@ -157,7 +157,7 @@ fn play_and_prepare_check_the_same_shader_subdirectory_before_launch() {
     let cfg = Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("ZvkVI-Motor.exe"),
             data_dir: root.join("data"),
             cache_dir: cache.clone(),
             ..Default::default()
@@ -192,7 +192,7 @@ fn shader_config(root: &Path) -> Config {
     Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("ZvkVI-Motor.exe"),
             data_dir: root.join("custom profile"),
             cache_dir: root.join("cache"),
             ..Default::default()
@@ -457,7 +457,7 @@ fn play_falls_back_only_for_missing_saved_bindings() {
     let mut config = Config {
         paths: config::Paths {
             game_dir: game.clone(),
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("ZvkVI-Motor.exe"),
             data_dir: root.join("data"),
             cache_dir: root.join("cache"),
             bindings: root.join("moved").join("bindings.ini"),
@@ -498,7 +498,7 @@ fn play_and_the_keybinds_tab_use_the_same_default_bindings_file() {
     let config = Config {
         paths: config::Paths {
             game_dir: game.clone(),
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("ZvkVI-Motor.exe"),
             data_dir: root.join("data"),
             cache_dir: root.join("cache"),
             ..Default::default()
@@ -542,6 +542,35 @@ fn play_and_the_keybinds_tab_use_the_same_default_bindings_file() {
 }
 
 #[test]
+fn the_fine_gi_grid_is_on_in_old_configs_and_only_off_reaches_the_engine() {
+    let old: Config = serde_json::from_str(r#"{"launch":{"rainFix":false}}"#).unwrap();
+    assert!(old.launch.gi_fine_grid);
+    let off: Config = serde_json::from_str(r#"{"launch":{"giFineGrid":false}}"#).unwrap();
+    assert!(!off.launch.gi_fine_grid);
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("launcher");
+    let game = temp.path().join("game");
+    fs::create_dir_all(&game).unwrap();
+    crate::config::write_test_title(&game, b"exe".as_ref());
+    let mut config = Config {
+        paths: config::Paths {
+            game_dir: game,
+            larp_exe: root.join("ZvkVI-Motor.exe"),
+            data_dir: temp.path().join("data"),
+            cache_dir: temp.path().join("cache"),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    for (on, sent) in [(true, None), (false, Some("0"))] {
+        config.launch.gi_fine_grid = on;
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        assert_eq!(child_env(&child, "LARP_GI_FINE_GRID"), sent.map(std::ffi::OsStr::new), "{on}");
+    }
+}
+
+#[test]
 fn play_sets_dlss_int8_environment_only_when_enabled() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("launcher");
@@ -553,7 +582,7 @@ fn play_sets_dlss_int8_environment_only_when_enabled() {
     let mut config = Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("ZvkVI-Motor.exe"),
             data_dir: temp.path().join("data"),
             cache_dir: temp.path().join("cache"),
             ..Default::default()
@@ -725,6 +754,11 @@ fn an_inherited_xess_rate_keeps_every_dlss_hook_out() {
         (&[(XESS, "2")], "dlss", "4x", Some(2)),
         (&[(XESS, " 3X ")], "default", "off", Some(3)),
         (&[(XESS, "4x"), (RATE, "off")], "fsr", "2x", Some(4)),
+        // The experimental 6x, by name or number; 5x is not a rate.
+        (&[], "xess", "6x", Some(6)),
+        (&[(XESS, "6x")], "dlss", "off", Some(6)),
+        (&[(XESS, "5")], "xess", "2x", None),
+        (&[(RATE, "6")], "xess", "off", Some(6)),
         // Set to anything else it is off, also over saved XeSS.
         (&[(XESS, "0")], "xess", "2x", None),
         (&[(XESS, "1")], "xess", "2x", None),
@@ -947,7 +981,7 @@ fn every_key_prepare_command_sets_is_managed() {
     let mut config = Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("ZvkVI-Motor.exe"),
             data_dir: temp.path().join("data"),
             cache_dir: temp.path().join("cache"),
             ..Default::default()
@@ -1012,7 +1046,7 @@ fn optional_overrides_preserve_auto_and_route_playstation_independently_of_effec
     let mut config = Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("ZvkVI-Motor.exe"),
             data_dir: temp.path().join("data"),
             cache_dir: temp.path().join("cache"),
             ..Default::default()
@@ -1102,7 +1136,7 @@ fn unreadable_mfg_settings_are_left_alone() {
     let config = Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("ZvkVI-Motor.exe"),
             data_dir: temp.path().join("data"),
             cache_dir: temp.path().join("cache"),
             ..Default::default()

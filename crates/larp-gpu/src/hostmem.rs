@@ -463,10 +463,11 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool, as_info: bool) {
                 mb(size),
                 mb(largest),
                 match crate::wcdemand::figures() {
-                    Some(([now, most, outside, refused], [commits, commit_ms, decommits, decommit_ms])) => format!(
+                    Some(([now, most, outside, refused], [commits, commit_ms, decommits, decommit_ms, served, served_mb])) => format!(
                         ", committed for it {} (at most {}), {outside} pages committed for an access outside an \
                          allocation, {refused} commits refused, {commits:.1} commits ({commit_ms:.3} ms) and \
-                         {decommits:.1} decommits ({decommit_ms:.3} ms) a frame",
+                         {decommits:.1} decommits ({decommit_ms:.3} ms) a frame, {served:.1} allocations ({served_mb:.2} MB) \
+                         served by pages kept",
                         mb(now),
                         mb(most)
                     ),

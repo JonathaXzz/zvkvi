@@ -24,6 +24,7 @@ import { esc } from '../ui'
 import { type Page, views } from '../views'
 import { clearTrimUndo } from '../vram-fit'
 import { confirmSetupPreview, renderSetupGuide, setupOutcomeText } from './setup-review'
+import { refreshVulkan } from '../zvkvi'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 
@@ -81,7 +82,10 @@ function renderRuntimeRow(pkg: Package): string {
 
 function renderRuntimes(): string {
   const root = larpRootDir()
-  const { recommended, optional, pending, verified } = selectedRuntimes()
+  const { recommended, pending, verified } = selectedRuntimes()
+  // ZvkVI is for AMD Radeon cards only: no NVIDIA DLSS, Streamline or MFG-Unlocker rows.
+  const optional = selectedRuntimes().optional
+    .filter(pkg => !['dlss', 'dlss-rr', 'dlss-latewarp', 'dlss-int8', 'streamline', 'mfg'].includes(pkg.id))
   const ready = !!root && state.runtimesChecked && !state.runtimeLoading
   return `<div id="runtime-section" class="runtimes-stack">
     <div class="card-head">
@@ -100,6 +104,7 @@ function renderRuntimes(): string {
       <div class="card-head"><h2 class="card-title" id="optional-heading">${tx('Optional')}</h2></div>
       ${optional.map(renderRuntimeRow).join('')}
     </section>` : ''}
+    <section id="vulkan-runtime" aria-labelledby="vulkan-heading"></section>
     ${!state.packages.length ? `<div class="empty-state">${state.runtimeLoading ? tx('Verifying local runtime SHA-256 digests…')
       : root ? tx('No components found. Recheck all to try again.') : tx('Check the VODKA core in Settings → Launcher → Folders first.')}</div>` : ''}
     ${root ? `<div class="runtimes-dir">
@@ -627,6 +632,7 @@ const systemPage: Page = {
     }
     wireComponentMenus()
     drawRuntimeProgress()
+    void refreshVulkan()
   },
 }
 

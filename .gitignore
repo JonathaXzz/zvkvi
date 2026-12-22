@@ -1,4 +1,6 @@
 /target/
+/target-launcher/
+/target-test/
 /dist/
 /Run-Bench.ps1
 node_modules/

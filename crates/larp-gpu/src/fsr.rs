@@ -255,10 +255,17 @@ fn default_major() -> Option<u32> {
 
 /// The version asked for, or this host's default ([`default_major`]).
 fn wanted_major() -> Option<u32> {
-    match ASKED_VERSION.load(Relaxed) {
+    let major = match ASKED_VERSION.load(Relaxed) {
         0 => default_major(),
         n => Some(n),
+    };
+    // ZvkVI: on the Vulkan route FSR 3.1, which runs on any device; FSR 4
+    // was only seen with AMD's own Direct3D 12 driver and its extensions,
+    // which that route hides (`crate::vulkan_route`).
+    if crate::vulkan_route::on() && major == Some(4) {
+        return Some(3);
     }
+    major
 }
 
 /// Of the upscaler versions the runtime offers (`name` like `3.1.6`), the
@@ -308,7 +315,13 @@ pub fn version_status() -> String {
         Some(_) => "FSR 3.1",
         None => "the newest",
     };
-    let by = if ASKED_VERSION.load(Relaxed) == 0 { " (the card's default)" } else { "" };
+    let by = if crate::vulkan_route::on() && ASKED_VERSION.load(Relaxed) == 4 {
+        " (fsr_version 4; FSR 4 is not used on the Vulkan route)"
+    } else if ASKED_VERSION.load(Relaxed) == 0 {
+        " (the card's default)"
+    } else {
+        ""
+    };
     match RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         Some(running) => format!("Asked: {wanted}{by}; running: FSR {running}."),
         None => format!("Asked: {wanted}{by}; taken when FSR next upscales."),
@@ -520,6 +533,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             d.sharpen = u8::from(sharpness > 0.0);
             d.sharpness = sharpness;
             let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
+            crate::cardzones::own(list, "layer: upscaler (FSR)");
             // SAFETY: the runtime's context, an open host list and live
             // host resources.
             result = Some(unsafe { (api.dispatch)(&mut *context, &d.header) });

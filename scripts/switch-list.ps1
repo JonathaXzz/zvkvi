@@ -63,7 +63,7 @@ foreach ($name in $managed.Keys) {
     if (-not $sites.ContainsKey($name)) { $sites[$name] = @{ file = 'launcher/src-tauri/src/process.rs'; line = 0; weak = $true } }
 }
 
-$readme = [IO.File]::ReadAllLines((Join-Path $repo 'README.md'))
+$readme = [IO.File]::ReadAllLines((Join-Path $repo 'docs/README-vodka-rdna.md'))
 # Comments anywhere that name a switch in backticks, for a read with none above it.
 $docs = @{}
 foreach ($rel in $texts.Keys) {

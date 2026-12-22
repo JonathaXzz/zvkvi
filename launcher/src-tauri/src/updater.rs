@@ -676,7 +676,7 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let second = iter.next();
     match (first, second) {
         (
-            "vodka.exe" | "vodka-znver5.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE"
+            "ZvkVI-Motor.exe" | "vodka-znver5.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE"
             | "README.md" | "README.zh-CN.md" | "CHANGELOG.md" | "play.ps1",
             None,
         ) => Some(clean),
@@ -841,7 +841,7 @@ fn ensure_replaceable(path: &Path, touches: bool) -> Result<()> {
 
 /// Extract validated payload entries from `archive_file` into `install_dir`.
 /// Returns any new `vodka-launcher.exe` bytes separately so the caller can perform
-/// self-replacement only after every non-launcher file (including `vodka.exe`) succeeds.
+/// self-replacement only after every non-launcher file (including `ZvkVI-Motor.exe`) succeeds.
 fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u8>>, bool)> {
     let mut archive = ZipArchive::new(archive_file).context("Opening downloaded ZIP archive")?;
     let mut entries: Vec<(PathBuf, Vec<u8>)> = Vec::new();
@@ -875,7 +875,7 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
         if rel == Path::new("vodka-launcher.exe") {
             launcher_bytes = Some(bytes);
         } else {
-            if rel == Path::new("vodka.exe") {
+            if rel == Path::new("ZvkVI-Motor.exe") {
                 installed_vodka_exe = true;
             }
             entries.push((rel, bytes));
@@ -889,9 +889,9 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
 
     // Replace the game programs first, after checking that every one this update replaces
     // or removes is free: a running game (either build) stops the update before any file
-    // is written, not halfway with a new vodka.exe beside an old launcher.
+    // is written, not halfway with a new ZvkVI-Motor.exe beside an old launcher.
     entries.sort_by_key(|(rel, _)| {
-        if rel == Path::new("vodka.exe") || rel == Path::new(crate::cpu::ZEN5) {
+        if rel == Path::new("ZvkVI-Motor.exe") || rel == Path::new(crate::cpu::ZEN5) {
             0
         } else {
             1
@@ -901,7 +901,7 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
         .iter()
         .any(|(rel, _)| rel == Path::new(crate::cpu::ZEN5));
     let remove_zen5 = installed_vodka_exe && !shipped_zen5;
-    for name in ["vodka.exe", crate::cpu::ZEN5] {
+    for name in ["ZvkVI-Motor.exe", crate::cpu::ZEN5] {
         let touched = entries.iter().any(|(rel, _)| rel == Path::new(name))
             || (remove_zen5 && name == crate::cpu::ZEN5);
         ensure_replaceable(&install_dir.join(name), touched)?;
@@ -919,8 +919,8 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
         let dest = install_dir.join(&rel);
         write_atomic_file(&dest, &bytes)?;
     }
-    // A release with vodka.exe but no Zen 5 build: the old one must not stay
-    // beside the new vodka.exe (the launcher also checks their build IDs match).
+    // A release with ZvkVI-Motor.exe but no Zen 5 build: the old one must not stay
+    // beside the new ZvkVI-Motor.exe (the launcher also checks their build IDs match).
     if remove_zen5 {
         let stale = install_dir.join(crate::cpu::ZEN5);
         if stale.is_file() {
@@ -1100,9 +1100,9 @@ pub fn install_and_restart(
         }
     }
     if installed_vodka_exe {
-        // Best-effort cleanup of stale larp.exe when vodka.exe is now installed alongside it.
+        // Best-effort cleanup of stale larp.exe when ZvkVI-Motor.exe is now installed alongside it.
         let legacy = install_dir.join("larp.exe");
-        if legacy.is_file() && install_dir.join("vodka.exe").is_file() {
+        if legacy.is_file() && install_dir.join("ZvkVI-Motor.exe").is_file() {
             let _ = fs::remove_file(&legacy);
         }
     }
@@ -1187,7 +1187,7 @@ mod tests {
         assert!(allowed_release_entry("pipelines-list/quad-pipelines.txt").is_some());
         assert!(allowed_release_entry("pipelines-list/created-shaders.bin").is_none());
         assert!(allowed_release_entry("pipelines-list/x/created-pipelines.bin").is_none());
-        assert!(allowed_release_entry("pipelines-list/../vodka.exe").is_none());
+        assert!(allowed_release_entry("pipelines-list/../ZvkVI-Motor.exe").is_none());
         assert!(allowed_release_entry("vodka-rdna-fix/SKILL.md").is_some());
         assert!(allowed_release_entry("vodka-rdna-fix/collect.ps1").is_some());
         assert!(allowed_release_entry("vodka-rdna-fix/HOW-TO-USE.zh-CN.md").is_some());
@@ -1221,7 +1221,7 @@ mod tests {
             let f = File::create(&zip_path).unwrap();
             let mut zw = zip::ZipWriter::new(f);
             let opts = SimpleFileOptions::default();
-            zw.start_file("vodka.exe", opts).unwrap();
+            zw.start_file("ZvkVI-Motor.exe", opts).unwrap();
             zw.write_all(b"NEW-VODKA-CORE").unwrap();
             zw.start_file("vodka-launcher.exe", opts).unwrap();
             zw.write_all(b"NEW-LAUNCHER").unwrap();
@@ -1241,7 +1241,7 @@ mod tests {
         assert!(installed_vodka);
         assert_eq!(launcher.as_deref(), Some(b"NEW-LAUNCHER".as_slice()));
         assert_eq!(
-            fs::read(dir.path().join("vodka.exe")).unwrap(),
+            fs::read(dir.path().join("ZvkVI-Motor.exe")).unwrap(),
             b"NEW-VODKA-CORE"
         );
         assert_eq!(
@@ -1281,7 +1281,7 @@ mod tests {
         release_zip(
             &zip,
             &[
-                ("vodka.exe", b"updated"),
+                ("ZvkVI-Motor.exe", b"updated"),
                 ("pipelines-list/created-pipelines.bin", b"shipped"),
                 (shader, b"foreign"),
                 (pipelines, b"foreign"),
@@ -1306,21 +1306,21 @@ mod tests {
 
         release_zip(
             &zip_path,
-            &[("vodka.exe", b"NEW-CORE"), (crate::cpu::ZEN5, b"NEW-ZEN5")],
+            &[("ZvkVI-Motor.exe", b"NEW-CORE"), (crate::cpu::ZEN5, b"NEW-ZEN5")],
         );
         apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
         assert_eq!(fs::read(&zen5).unwrap(), b"NEW-ZEN5");
 
         // A later release without it: the old Zen 5 build must not outlive it.
-        release_zip(&zip_path, &[("vodka.exe", b"NEWER-CORE")]);
+        release_zip(&zip_path, &[("ZvkVI-Motor.exe", b"NEWER-CORE")]);
         apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
         assert!(!zen5.exists());
         assert_eq!(
-            fs::read(dir.path().join("vodka.exe")).unwrap(),
+            fs::read(dir.path().join("ZvkVI-Motor.exe")).unwrap(),
             b"NEWER-CORE"
         );
 
-        // A release without vodka.exe (launcher only) leaves the game programs alone.
+        // A release without ZvkVI-Motor.exe (launcher only) leaves the game programs alone.
         fs::write(&zen5, b"KEPT").unwrap();
         release_zip(&zip_path, &[("vodka-launcher.exe", b"L")]);
         apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
@@ -1334,7 +1334,7 @@ mod tests {
     fn an_update_stops_before_writing_while_either_game_program_is_in_use() {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let core = dir.path().join("vodka.exe");
+        let core = dir.path().join("ZvkVI-Motor.exe");
         let zen5 = dir.path().join(crate::cpu::ZEN5);
         fs::write(&core, b"OLD-CORE").unwrap();
         fs::write(&zen5, b"OLD-ZEN5").unwrap();
@@ -1347,11 +1347,11 @@ mod tests {
                 .unwrap()
         };
 
-        // The Zen 5 build running, a release with both: vodka.exe must stay as it was.
+        // The Zen 5 build running, a release with both: ZvkVI-Motor.exe must stay as it was.
         release_zip(
             &zip_path,
             &[
-                ("vodka.exe", b"NEW-CORE"),
+                ("ZvkVI-Motor.exe", b"NEW-CORE"),
                 (crate::cpu::ZEN5, b"NEW-ZEN5"),
                 ("README.md", b"NEW"),
             ],
@@ -1366,7 +1366,7 @@ mod tests {
         // The Zen 5 build running, a release without it (so it would be removed).
         release_zip(
             &zip_path,
-            &[("vodka.exe", b"NEW-CORE"), ("README.md", b"NEW")],
+            &[("ZvkVI-Motor.exe", b"NEW-CORE"), ("README.md", b"NEW")],
         );
         let running = hold(&zen5);
         assert!(apply_archive(File::open(&zip_path).unwrap(), dir.path()).is_err());
@@ -1374,7 +1374,7 @@ mod tests {
         assert_eq!(fs::read(&core).unwrap(), b"OLD-CORE");
         assert!(!dir.path().join("README.md").exists());
 
-        // vodka.exe running.
+        // ZvkVI-Motor.exe running.
         let running = hold(&core);
         assert!(apply_archive(File::open(&zip_path).unwrap(), dir.path()).is_err());
         drop(running);

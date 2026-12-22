@@ -88,7 +88,7 @@ fn empty_config_has_the_windows_wire_defaults() {
             "perfOverlay": false, "hidePipelineBanner": false, "autoMinimize": true, "autoRuntimes": true,
             "gameLanguage": "auto", "ultrawide": false, "disableNativeMods": false,
             "allowTearing": true, "vsync": false, "asyncCompute": true,
-            "weatherFix": false, "rainFix": false, "gpuCrashDiagnostics": false,
+            "weatherFix": false, "rainFix": false, "giFineGrid": true, "gpuCrashDiagnostics": false,
             "dsInput": "auto", "dsTriggers": true, "dsTriggerStrength": "strong",
             "dsLightbar": "dynamic", "dsHaptics": true, "dstorageCacheGb": null,
             "useMfgUnlocker": true, "mfgUnlocker": ""
@@ -127,21 +127,21 @@ fn initial_paths_distinguish_working_directory_portable_and_base() {
             assert!(!use_legacy_directory(&install, false));
             fs::create_dir(install.join("cache")).unwrap();
             fs::create_dir(install.join("data")).unwrap();
-            fs::write(install.join("vodka.exe"), "").unwrap();
+            fs::write(install.join("ZvkVI-Motor.exe"), "").unwrap();
             crate::config::write_test_title(&install, "".as_ref());
             assert_eq!(initial().game_dir, install);
             assert_eq!(initial().data_dir, install.join("data"));
 
             crate::config::write_test_title(&game, "".as_ref());
             fs::write(game.join("bindings.ini"), "").unwrap();
-            fs::write(game.join("vodka.exe"), "").unwrap();
+            fs::write(game.join("ZvkVI-Motor.exe"), "").unwrap();
             fs::create_dir(game.join("data")).unwrap();
             fs::create_dir(game.join("cache")).unwrap();
             assert_eq!(
                 initial(),
                 Paths {
                     game_dir: game.clone(),
-                    larp_exe: install.join("vodka.exe"),
+                    larp_exe: install.join("ZvkVI-Motor.exe"),
                     bindings: game.join("bindings.ini"),
                     data_dir: game.join("data"),
                     cache_dir: install.join("cache"),
@@ -207,18 +207,18 @@ fn migration_prefers_legacy_sibling_and_persists_repairs() {
     let old = root.join("old");
     fs::create_dir(&old).unwrap();
     let stamp = format!("MZ\0VODKA-BUILD-ID:{};", env!("VODKA_BUILD_ID"));
-    fs::write(old.join("vodka.exe"), &stamp).unwrap();
-    fs::write(root.join("vodka.exe"), &stamp).unwrap();
+    fs::write(old.join("ZvkVI-Motor.exe"), &stamp).unwrap();
+    fs::write(root.join("ZvkVI-Motor.exe"), &stamp).unwrap();
     let mut paths = Paths {
         larp_exe: old.join("LARP.EXE"),
         ..Paths::default()
     };
     assert!(config::migrate_core_exe(&mut paths, Some(root)));
-    assert_eq!(paths.larp_exe, old.join("vodka.exe"));
+    assert_eq!(paths.larp_exe, old.join("ZvkVI-Motor.exe"));
     assert!(!config::migrate_core_exe(&mut paths, Some(root)));
     paths.larp_exe = old.join("missing.exe");
     assert!(config::migrate_core_exe(&mut paths, Some(root)));
-    assert_eq!(paths.larp_exe, root.join("vodka.exe"));
+    assert_eq!(paths.larp_exe, root.join("ZvkVI-Motor.exe"));
 
     for (workers, clamped) in [(0, 0), (1, 5), (5, 5), (6, 6), (7, 7), (8, 8), (99, 8)] {
         fs::write(
@@ -232,7 +232,7 @@ fn migration_prefers_legacy_sibling_and_persists_repairs() {
         )
         .unwrap();
         let loaded = Config::load(root).unwrap();
-        assert_eq!(loaded.paths.larp_exe, old.join("vodka.exe"));
+        assert_eq!(loaded.paths.larp_exe, old.join("ZvkVI-Motor.exe"));
         assert_eq!(loaded.language, "auto");
         assert_eq!(loaded.launch.game_language, "auto");
         assert_eq!(loaded.launch.rt, "hardware");

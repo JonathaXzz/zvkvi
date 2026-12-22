@@ -42,6 +42,9 @@ cc = "1"
 diagnostics = []
 # NVIDIA's Aftermath (`aftermath.rs`): off in every build unless asked for.
 aftermath = []
+# The test program loads the `D3D12` folder beside it (`pipeline/offline.rs`):
+# for the tests that need shader model 6.6 on Windows 10.
+agility-test = []
 
 [lints]
 workspace = true

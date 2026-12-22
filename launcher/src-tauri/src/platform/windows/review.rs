@@ -73,7 +73,7 @@ fn runner(config: &Config) -> Result<&Path> {
     let exe = crate::pcsetup::setup_runner(&config.paths.larp_exe)?;
     anyhow::ensure!(
         vodka_runner(exe),
-        "Select a VODKA core (vodka.exe) from a VODKA release first."
+        "Select a VODKA core (ZvkVI-Motor.exe) from a VODKA release first."
     );
     Ok(exe)
 }
@@ -85,7 +85,7 @@ fn runner_text(exe: &Path) -> Result<&str> {
 
 fn app_name(exe: &Path) -> String {
     exe.file_name()
-        .map_or_else(|| "vodka.exe".into(), |n| n.to_string_lossy().into_owned())
+        .map_or_else(|| "ZvkVI-Motor.exe".into(), |n| n.to_string_lossy().into_owned())
 }
 
 /// Shown for a restore point that cannot be read (translated in the UI).
@@ -488,7 +488,7 @@ mod tests {
                 op,
                 &nonce,
                 sid,
-                r"D:\VODKA\vodka.exe"
+                r"D:\VODKA\ZvkVI-Motor.exe"
             ]),
             Some(Request {
                 verb: "dxr-restore",
@@ -496,7 +496,7 @@ mod tests {
                 operation: op,
                 nonce: &nonce,
                 sid,
-                exe: Some(r"D:\VODKA\vodka.exe")
+                exe: Some(r"D:\VODKA\ZvkVI-Motor.exe")
             })
         );
         assert_eq!(
@@ -504,8 +504,8 @@ mod tests {
             Some(None)
         );
         assert_eq!(
-            command_line(&["dxr-apply", &token, "01", r"D:\VODKA\vodka.exe"]).unwrap(),
-            format!(r#""{HELPER_ARG}" "dxr-apply" "{token}" "01" "D:\VODKA\vodka.exe""#)
+            command_line(&["dxr-apply", &token, "01", r"D:\VODKA\ZvkVI-Motor.exe"]).unwrap(),
+            format!(r#""{HELPER_ARG}" "dxr-apply" "{token}" "01" "D:\VODKA\ZvkVI-Motor.exe""#)
         );
         assert_eq!(command_line(&["x", "a\"b"]), None);
         assert_eq!(command_line(&["x", r"C:\dir\"]), None);

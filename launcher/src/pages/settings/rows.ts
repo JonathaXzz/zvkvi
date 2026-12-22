@@ -96,6 +96,10 @@ function renderAppearanceSection(): string {
 
 function fields(keys: string[], filtering = false): string {
   return `<div class="flat-rows">${keys.map(key => {
+    // ZvkVI is for AMD Radeon cards only: NVIDIA's DLSS, Reflex, Frame Warp,
+    // driver profile and MFG-Unlocker rows are not shown.
+    if (['ray_reconstruction', 'reflex', 'frame_warp', 'frame_warp_reach', 'dlssPreset', 'dlssInt8',
+      'driverProfile', 'useMfgUnlocker', 'mfgUnlocker'].includes(key)) return ''
     if (key === 'rain_fix' && settingValue(key) === 'default') return ''
     if (!filtering) {
       if (hdrSliderFields.includes(key) && settingValue('hdr') !== 'on') return ''
@@ -134,19 +138,20 @@ function group(label: string, contents: string): string {
 export function renderSection(section: Section, filtering: boolean): string {
   switch (section.id) {
     case 'controls':
-      return renderKeybindsTab(false) + group('Controller', fields(groups.controls![2][1]))
+      // ZvkVI: the input mode first, then the keyboard and the controller.
+      return group('Devices', fields(['inputMode'])) + renderKeybindsTab(false) + group('Controller', fields(groups.controls!.find(([label]) => label === 'Controller')![1]))
     case 'keybinds':
       return renderKeybindsTab()
     case 'launcher':
       return renderAppearanceSection() +
-        group('Behavior', fields(['autoMinimize', 'autoRuntimes']) + renderLauncherRows() + renderSubviewLink('version')) +
+        group('Behavior', fields(['autoMinimize', 'discordPresence', 'autoRuntimes']) + renderLauncherRows() + renderSubviewLink('version')) +
         group('Folders', gameTabPathKeys.map(renderPathSettingRow).join('')) +
         (state.boot?.platform?.runnerChoices.length ? renderPins() : '')
     case 'version':
       return filtering ? '' : `<div class="version-view">
         <h2>${tx('Installed v{0}', state.boot.appVersion)}</h2>
         ${state.boot.platform?.updateMode === 'manual'
-          ? `<button class="btn" data-action="open-link" data-link="releases">${icons.download}${tx('Open releases')}</button>`
+          ? state.boot.platform.archive ? `<button class="btn" data-action="open-link" data-link="releases">${icons.download}${tx('Open releases')}</button>` : ''
           : `<button class="btn" data-action="check-update">${icons.refresh}${tx('Check for updates')}</button>
             <button class="btn" data-action="previous-versions">${icons.revert}${tx('Other versions')}</button>`}
       </div>`
@@ -164,7 +169,8 @@ export function renderSection(section: Section, filtering: boolean): string {
     }
     case 'graphics':
       // Presets sit above the list. Search still finds them as a row.
-      if (!filtering) return renderHardwarePresets() + fields(['console']) +
+      // ZvkVI: the Graphics API row sits under the console profile.
+      if (!filtering) return renderHardwarePresets() + fields(['console', 'graphicsApi']) +
         groups.graphics!.slice(1).map(([label, keys]) => group(label, fields(keys))).join('')
     // falls through
     default:

@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use larp_overlay::settings::Control;
 
-use super::{tr, zh};
+use super::{pt, tr, zh};
 use crate::modules::gameinput::mnk;
 use crate::vehicle::AutoCenterMode;
 
@@ -186,11 +186,27 @@ fn entry(id: Id) -> (&'static str, &'static str, &'static str, &'static str, Fie
 
 pub(super) fn words(id: Id) -> (&'static str, &'static str) {
     let (label, about, zh_label, zh_about, _) = entry(id);
-    if zh::enabled() { (zh_label, zh_about) } else { (label, about) }
+    if zh::enabled() {
+        (zh_label, zh_about)
+    } else if pt::enabled() {
+        let bound = match id {
+            Id::Bind(i) => mnk::CONTROLS.get(i).and_then(|m| pt::binding(m.key)),
+            _ => None,
+        };
+        bound.or_else(|| pt::control(label)).unwrap_or((label, about))
+    } else {
+        (label, about)
+    }
 }
 
 fn shown(name: &str) -> String {
-    if zh::enabled() { zh::choice(name) } else { name.to_owned() }
+    if zh::enabled() {
+        zh::choice(name)
+    } else if pt::enabled() {
+        pt::choice(name)
+    } else {
+        name.to_owned()
+    }
 }
 
 fn nearest(steps: &[f32], value: f32) -> usize {

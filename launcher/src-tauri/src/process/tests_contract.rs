@@ -8,10 +8,10 @@ fn fixture(root: &Path) -> Config {
     fs::create_dir_all(&game).unwrap();
     fs::create_dir_all(root.join("shader-replace")).unwrap();
     crate::config::write_test_title(&game, "".as_ref());
-    fs::write(root.join("vodka.exe"), "").unwrap();
+    fs::write(root.join("ZvkVI-Motor.exe"), "").unwrap();
     Config {
         paths: config::Paths {
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("ZvkVI-Motor.exe"),
             game_dir: game,
             cache_dir: root.join("warm cache"),
             data_dir: root.join("profile"),
@@ -72,7 +72,7 @@ fn play() -> Env {
 }
 
 fn assert_command(child: &Command, root: &Path, args: &[&str], env: Env) {
-    assert_eq!(child.get_program(), root.join("vodka.exe").as_os_str());
+    assert_eq!(child.get_program(), root.join("ZvkVI-Motor.exe").as_os_str());
     assert_eq!(child.get_current_dir(), Some(root));
     assert_eq!(
         child
@@ -156,6 +156,7 @@ fn configured_play_and_balanced_have_distinct_environment_contracts() {
         async_compute: false,
         weather_fix: true,
         rain_fix: true,
+        gi_fine_grid: false,
         gpu_crash_diagnostics: true,
         ds_input: PlayStationInput::Sdl,
         ds_triggers: false,
@@ -235,6 +236,7 @@ fn configured_play_and_balanced_have_distinct_environment_contracts() {
         ("LARP_DS_TRIGGERS", "0"),
         ("LARP_DS_TRIGGER_STRENGTH", "weak"),
         ("LARP_GAME_LANGUAGE", "pt-BR"),
+        ("LARP_GI_FINE_GRID", "0"),
         ("LARP_HIDE_PIPELINE_BANNER", "1"),
         ("LARP_KEPT_MIPS_MB", "512"),
         ("LARP_LAZY_PIPELINES", "1"),
@@ -397,7 +399,7 @@ fn only_an_unsupported_failed_preparation_can_fall_back_and_never_balanced() {
         let message = decide(Kind::Shaders, mode, 2, console)
             .unwrap_err()
             .to_string();
-        assert!(message.contains("older release") && message.contains("bundled vodka.exe"));
+        assert!(message.contains("older release") && message.contains("bundled ZvkVI-Motor.exe"));
         assert!(message.contains("Settings → Launcher → Folders → VODKA core"));
         assert!(
             decide(

@@ -43,8 +43,8 @@ pub fn initial(base: &Path) -> Config {
         .filter(|dir| !dir.as_os_str().is_empty())
         .flat_map(|dir| {
             [
-                dir.join("vodka.exe"),
-                dir.join("bin").join("vodka.exe"),
+                dir.join("ZvkVI-Motor.exe"),
+                dir.join("bin").join("ZvkVI-Motor.exe"),
                 dir.join("larp.exe"),
                 dir.join("bin").join("larp.exe"),
             ]
@@ -111,6 +111,25 @@ pub(crate) fn save_candidates() -> Vec<(PathBuf, String)> {
             }
         }
     }
+    // ZvkVI: VODKA's and VODKA-RDNA's launchers keep their saves under
+    // %APPDATA%\<identifier>\data (app.skuza.vodka, app.vglalala.vodka-rdna).
+    // The labels are ones the interface does not rename to ZvkVI.
+    if let Some(roaming) = std::env::var_os("APPDATA").map(PathBuf::from) {
+        for entry in fs::read_dir(&roaming).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if !(name.contains("vodka") || name.contains("larp")) {
+                continue;
+            }
+            let label = if name.ends_with("vodka-rdna") {
+                "vodka-rdna".to_owned()
+            } else if name.ends_with(".vodka") {
+                "OG VODKA".to_owned()
+            } else {
+                entry.file_name().to_string_lossy().into_owned()
+            };
+            candidates.push((entry.path().join("data"), label));
+        }
+    }
     candidates
 }
 
@@ -118,17 +137,15 @@ pub(crate) fn base_dir(
     launcher: &Path,
     fallback: impl FnOnce() -> anyhow::Result<PathBuf>,
 ) -> anyhow::Result<PathBuf> {
-    use crate::{portable_directory, use_legacy_directory};
-    // A machine with an F:\UserData folder keeps the launcher's data there.
-    let legacy = Path::new("F:/UserData/vodka-rdna-launcher");
+    use crate::portable_directory;
+    // ZvkVI: no machine-specific legacy folder (VODKA-RDNA kept its data
+    // under F:\UserData on its author's machine).
     let portable = launcher
         .parent()
         .map(Path::to_owned)
         .filter(|dir| portable_directory(dir));
     let base = if let Some(dir) = portable {
         dir
-    } else if use_legacy_directory(legacy, true) {
-        legacy.to_owned()
     } else {
         fallback()?
     };

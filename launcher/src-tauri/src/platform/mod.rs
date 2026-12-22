@@ -22,12 +22,13 @@ use tauri::{State, async_runtime};
 
 /// The Linux shell owns the guest lifecycle, paths and preparation output.
 pub(crate) const WRAPPED: bool = cfg!(target_os = "linux");
-pub(crate) const UPDATES: bool = cfg!(windows);
+/// ZvkVI ships by hand: no release feed to follow.
+pub(crate) const UPDATES: bool = false;
 pub(crate) fn authorize_update() -> Reply<()> {
     if UPDATES {
         Ok(())
     } else {
-        Err("Use the manual Linux release archive".into())
+        Err("ZvkVI is updated by hand: replace the folder with the new build.".into())
     }
 }
 pub(crate) fn runtime_allowed(id: &str) -> bool {
@@ -61,8 +62,9 @@ pub(crate) struct Capabilities {
 pub(crate) fn capabilities(base: &Path, c: &Config) -> Capabilities {
     let root = c.paths.larp_exe.parent().map(Path::to_owned);
     let facts = Capabilities {
-        update_mode: "automatic",
-        archive: "vodka-win64.zip",
+        update_mode: "manual",
+        // ZvkVI has no public release archive (Linux keeps its own).
+        archive: "",
         profile: true,
         agility: true,
         shortcut: true,

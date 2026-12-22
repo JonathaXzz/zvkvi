@@ -82,8 +82,23 @@ export function listSeparator(): string {
   return language === 'ar' ? '، ' : /^(zh|ja)/.test(language) ? '、' : ', '
 }
 
+// ZvkVI: the launcher's own name in every message. Mentions of upstream
+// VODKA itself (its "OG" shaders, its own release) keep their name.
+// Kept as written: OG VODKA, and what comes from VODKA's releases (its own
+// release, replacement shaders, VODKA-RDNA's neural rendering library).
+const brandPattern = /(OG )?VODKA(?:-RDNA)?('s (?:own release|release|replacement shaders)| neural rendering)?/g
+
+export function brand(text: string): string {
+  return text.replace(brandPattern, (whole, og, upstream) => og || upstream ? whole : 'ZvkVI')
+}
+
+/** The catalog's text for `source` as written, before the ZvkVI name and any arguments. */
+export function lookup(source: string): string {
+  return Object.hasOwn(messages, source) ? messages[source] : source
+}
+
 export function t(source: string, ...args: (string | number)[]): string {
-  const text = Object.hasOwn(messages, source) ? messages[source] : source
+  const text = brand(Object.hasOwn(messages, source) ? messages[source] : source)
   if (!args.length) return text
   // Keep the two operands together in an RTL sentence. The inner isolates
   // still protect each operand (including Arabic digits and localized units).

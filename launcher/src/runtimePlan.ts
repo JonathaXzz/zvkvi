@@ -16,7 +16,7 @@ export function vendor(gpu?: Hardware): 'nvidia' | 'amd' | 'intel' | 'unknown' {
 // The provider describes which DLSS stack the selection needs, even before installation.
 export function frameGenProvider(arch: string | undefined, int8: boolean, multiplier: string,
   generator = 'dlss'): 'native' | 'unlocker' | 'int8' | 'none' {
-  if (!['default', 'dlss'].includes(generator) || !['2x', '3x', '4x'].includes(multiplier)) return 'none'
+  if (!['default', 'dlss'].includes(generator) || !['2x', '3x', '4x', '6x'].includes(multiplier)) return 'none'
   switch (arch) {
     case 'blackwell': case 'rtx50': return 'native'
     case 'ada': case 'rtx40': return multiplier === '2x' ? 'native' : 'unlocker'
@@ -34,7 +34,7 @@ export function launchHook(arch: string | undefined, int8: boolean, multiplier: 
   neuralRendering = false): 'unlocker' | 'int8' | 'none' {
   const provider = frameGenProvider(arch, int8, multiplier, generator)
   if (provider === 'unlocker' || provider === 'int8') return provider
-  const xess = generator === 'xess' && ['2x', '3x', '4x'].includes(multiplier)
+  const xess = generator === 'xess' && ['2x', '3x', '4x', '6x'].includes(multiplier)
   if (xess || !['ampere', 'rtx30', 'turing', 'rtx20'].includes(arch ?? '')) return 'none'
   if (int8) return 'int8'
   return neuralRendering ? 'none' : 'unlocker'
@@ -43,7 +43,7 @@ export function launchHook(arch: string | undefined, int8: boolean, multiplier: 
 export function warnNeuralRendering(neuralRendering: boolean, provider: ReturnType<typeof frameGenProvider>,
   multiplier: string, unlocker: boolean): boolean {
   if (!neuralRendering || provider !== 'unlocker') return false
-  return unlocker || multiplier === '3x' || multiplier === '4x'
+  return unlocker || ['3x', '4x', '6x'].includes(multiplier)
 }
 
 interface Selection {

@@ -1108,6 +1108,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
             if !host.is_empty() {
                 list.note_gpu_work();
                 list.bump_indirect_epoch();
+                crate::cardzones::waited(list);
                 #[cfg(feature = "diagnostics")]
                 crate::barriers::other_barrier(list);
                 use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;

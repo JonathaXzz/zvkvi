@@ -1,0 +1,29 @@
+ZvkVI 1.0.8 — by jmxzvk
+Grand Theft Auto VI (versão Xbox Series) no PC, só para AMD Radeon.
+
+Antes de usar
+- Precisa da sua própria cópia do jogo (Xbox Series, build 1.0.2.1). Não vem nada do jogo aqui.
+- Processador: AMD Ryzen Zen 3 ou mais novo. Em outros, o motor pode fechar ao abrir.
+- Placa: AMD Radeon RX 6000 ou mais nova. Testado só na RX 6800 XT.
+- O DLSS 5 (pasta nr) não vem neste pacote; ele não funciona em RX 6000.
+- Código-fonte: https://github.com/JonathaXzz/zvkvi
+
+Como usar
+- Abra ZvkVI.exe (o launcher). Em Settings → Launcher → Folders, escolha a pasta do jogo
+  (a que tem game_scarlett_master.exe).
+- Em System → Runtimes, confira/baixe as dependências (Agility SDK, FSR, XeSS).
+- Play inicia o ZvkVI-Motor.exe. Na primeira vez, prepare os shaders para ter menos travadas.
+
+Gráficos
+- DirectX 12 é o padrão e a rota recomendada.
+- Vulkan (experimental): Settings → Graphics → Graphics API. Usa a pasta vulkan\
+  (vkd3d-proton + DXVK). O driver Vulkan da AMD já fechou o jogo perto de ~10.500
+  pipelines; se fechar, volte para DirectX 12. Veja vulkan\LEIA-VULKAN.txt.
+
+Atualização
+- O ZvkVI não se atualiza sozinho: troque a pasta pela versão nova.
+  Configurações e saves ficam em %APPDATA%\app.jmxzvk.zvkvi.
+
+Licença
+- O ZvkVI é baseado no VODKA-RDNA, sob GPL-3.0 (veja LICENSE). As licenças dos
+  componentes de terceiros estão em licenses\, sdl3-license.txt e vulkan\.

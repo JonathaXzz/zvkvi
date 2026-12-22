@@ -323,18 +323,31 @@ pub fn answers() -> bool {
 
 /// The render size on the path DLSS or FSR answers for an output of `width` x
 /// `height`: each side the scale taken of the output's, to the nearest
-/// line of the title's grid ([`GRID`]) that is not past the output's.
+/// line of the title's grid ([`GRID`]) that is not past the output's;
+/// native is the output size itself ([`scaled_size`]).
 pub fn render_size(width: i32, height: i32) -> (i32, i32) {
-    let scale = f64::from(f32::from_bits(taken() as u32));
+    let taken = taken();
+    let size = scaled_size(width, height, f32::from_bits(taken as u32), upscaler_of(taken));
+    if width > 0 {
+        RENDER_RATIO.store((size.0 as f32 / width as f32).to_bits(), Relaxed);
+    }
+    size
+}
+
+/// The render size of `scale` for an output of `width` x `height`. A scaled
+/// target must hold a whole number of the title's 16-pixel tiles ([`GRID`]).
+/// Native does not scale: it is the output's own rectangle (from Pinga
+/// 1.4.6), so 1080p renders 1920x1080 and not 1920x1072 stretched by eight
+/// lines. Its targets are the ones the title makes at the output size anyway.
+fn scaled_size(width: i32, height: i32, scale: f32, upscaler: u32) -> (i32, i32) {
+    if matches!(upscaler, DLSS | FSR) && scale == 1.0 {
+        return (width.max(1), height.max(1));
+    }
     let side = |output: i32| {
-        let lines = (f64::from(output) * scale / f64::from(GRID) + 0.5).floor() as i32;
+        let lines = (f64::from(output) * f64::from(scale) / f64::from(GRID) + 0.5).floor() as i32;
         lines.min(output / GRID).max(1) * GRID
     };
-    let render_width = side(width);
-    if width > 0 {
-        RENDER_RATIO.store((render_width as f32 / width as f32).to_bits(), Relaxed);
-    }
-    (render_width, side(height))
+    (side(width), side(height))
 }
 
 // FidelityFX API constants (`ffx_api.h`, `ffx_upscale.h`).
@@ -1891,7 +1904,30 @@ pub(crate) fn report(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{perf_quality, sanitize_pre_exposure};
+    use super::{DLSS, FSR, OWN, XESS, perf_quality, sanitize_pre_exposure, scaled_size};
+
+    /// Native is the output's own size; every other scale stays on whole
+    /// 16-pixel tiles, as before.
+    #[test]
+    fn native_renders_the_output_size_and_scaled_modes_keep_whole_tiles() {
+        for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (3440, 1440), (3840, 2160)] {
+            for upscaler in [DLSS, FSR] {
+                assert_eq!(scaled_size(w, h, 1.0, upscaler), (w, h));
+            }
+        }
+        assert_eq!(scaled_size(1920, 1080, 1.0, XESS), (1920, 1072));
+        assert_eq!(scaled_size(1920, 1080, 1.0, OWN), (1920, 1072));
+        assert_eq!(scaled_size(1920, 1080, 0.77, FSR), (1472, 832));
+        assert_eq!(scaled_size(1920, 1080, 0.5, FSR), (960, 544));
+        assert_eq!(scaled_size(2560, 1440, 1.0 / 3.0, FSR), (848, 480));
+        for output in [(1920, 1080), (2560, 1440), (3440, 1440)] {
+            for scale in [0.77, 2.0 / 3.0, 0.58, 0.5, 1.0 / 3.0] {
+                let (w, h) = scaled_size(output.0, output.1, scale, FSR);
+                assert_eq!((w % 16, h % 16), (0, 0));
+                assert!(w <= output.0 && h <= output.1);
+            }
+        }
+    }
 
     #[test]
     fn sr_prewarm_respects_budget_and_available_room() {

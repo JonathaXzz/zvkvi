@@ -1020,7 +1020,10 @@ pub fn prepare_shaders(
             "LARP_PREPARE_ONLY cannot be combined with actual recorded pipeline replay");
     }
     let cache_dir = cfg.cache_subdir("shaders")?;
-    larp_hle::modules::d3d12x::use_shader_cache(cache_dir.clone());
+    larp_hle::modules::d3d12x::use_shader_cache_beside(
+        cache_dir.clone(),
+        if crate::vulkan::active() { "pipelines-vulkan" } else { "pipelines" },
+    );
     crate::guarded::open()?;
     larp_hle::modules::d3d12x::prepare_host_for_cache();
     if replay_enabled { larp_gpu::pipeline::ensure_offline()?; }

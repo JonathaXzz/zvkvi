@@ -66,12 +66,16 @@ import { esc } from './ui'
 import { connectViews, type Page } from './views'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { homePage, openVulkanFolder } from './zvkvi'
+import { portsPage } from './pages/ports'
 
 const pages: Record<Tab, { label: string; icon: string; page: Page }> = {
+  Home: { label: 'Home', icon: icons.home, page: homePage },
   Play: { label: 'Play', icon: icons.play, page: playPage },
   Settings: { label: 'Settings', icon: icons.settings, page: settingsPage },
   Saves: { label: 'Saves', icon: icons.folder, page: savesPage },
   Mods: { label: 'Mods', icon: icons.mods, page: modsPage },
+  Ports: { label: 'Ports', icon: icons.runtimes, page: portsPage },
   System: { label: 'System', icon: icons.setup, page: systemPage },
   Logs: { label: 'Logs', icon: icons.console, page: logsPage },
 }
@@ -154,6 +158,8 @@ function getTopbarSubtitle(): string {
     case 'Saves':
       return t('VODKA backs up your saves before every import or update.')
     case 'Logs':
+    case 'Home':
+    case 'Ports':
       return ''
   }
 }
@@ -402,13 +408,13 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
   scheduleColorSave()
 }
 
-const primary: Tab[] = ['Settings', 'Saves', 'Mods', 'System']
+const primary: Tab[] = ['Home', 'Settings', 'Saves', 'Mods', 'Ports', 'System']
 const subTabs: Partial<Record<Tab, string[]>> = {
   System: ['Health', 'Runtimes', 'Logs'],
 }
 
 function primaryTab(): Tab {
-  return state.tab === 'Logs' ? 'System' : state.tab === 'Play' ? 'Settings' : state.tab
+  return state.tab === 'Logs' ? 'System' : state.tab === 'Play' ? 'Home' : state.tab
 }
 
 function sectionTabs(): string {
@@ -481,7 +487,7 @@ function updateHints(): void {
 
 export function navigate(event: KeyboardEvent): boolean {
   if (event.isComposing || event.altKey || state.editingProfile) return false
-  if (event.ctrlKey && /^[1-4]$/.test(event.key)) {
+  if (event.ctrlKey && /^[1-6]$/.test(event.key)) {
     selectTab(primary[Number(event.key) - 1], true)
   } else if (!event.ctrlKey && !event.metaKey && !event.shiftKey && /^[qe]$/i.test(event.key) &&
       !(event.target as Element).closest('input:not([type=range],[type=checkbox]), textarea, select, [contenteditable], :popover-open')) {
@@ -498,8 +504,10 @@ function renderPane(): void {
   const canvas = el('canvas')
   const pane = el('pane')
   if (!canvas || !pane) return
-  if (state.tab === 'Play' && !state.firstRunPending) state.tab = 'Settings'
+  if (state.tab === 'Play' && !state.firstRunPending) state.tab = 'Home'
   canvas.dataset.screen = state.tab
+  const frame = el('app-frame')
+  if (frame) frame.dataset.screen = state.tab
   canvas.dataset.sub = state.subTab
   const sub = el('section-tabs')!
   // Keep the track mounted so the underline can slide and focus survives refreshes.
@@ -604,18 +612,20 @@ function normalizeTab(value: string): Tab {
     case 'Setup':
     case 'Runtimes': return 'System'
     case 'Console': return 'Logs'
+    case 'Home':
     case 'Play':
     case 'Settings':
     case 'Saves':
     case 'Mods':
+    case 'Ports':
     case 'System':
     case 'Logs': return value
-    default: return 'Settings'
+    default: return 'Home'
   }
 }
 
 function selectTab(destination: string, focus = false): void {
-  const next = destination === 'Play' && !state.firstRunPending ? 'Settings' : normalizeTab(destination)
+  const next = destination === 'Play' && !state.firstRunPending ? 'Home' : normalizeTab(destination)
   const sub = destination === 'Runtimes' ? 'Runtimes' : destination === 'Setup' ? 'Health'
     : next === state.tab ? state.subTab : next === 'Logs' ? 'Logs' : subTabs[next]?.[0] ?? ''
   if (state.tab !== next || sub !== state.subTab) {
@@ -758,6 +768,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'stop-process':
       await stopProcess()
       break
+    case 'open-vulkan-folder':
+      await openVulkanFolder().catch(error => setNotice(error, true))
+      break
     case 'rail-status':
       if (state.runtimeBusy || state.runtimeAuto?.active) {
         const id = state.runtimeProgress?.id
@@ -765,7 +778,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
         const row = (id && el('progress-' + id)?.closest('.runtime-row')) || el('runtime-section')
         row?.scrollIntoView({ block: 'center' })
       } else if (state.process?.active || state.process?.failed) selectTab('Logs')
-      else selectTab(state.firstRunPending ? 'Play' : 'Settings')
+      else selectTab(state.firstRunPending ? 'Play' : 'Home')
       break
     case 'open-palette':
       setPaletteOpen(!state.paletteOpen)
@@ -952,6 +965,8 @@ function fitTopBar(): void {
   const top = app.querySelector<HTMLElement>('.top')
   const nav = top?.querySelector<HTMLElement>('.nav')
   if (!top || !nav) return
+  // ZvkVI's sidebar stacks the tabs: nothing to fit across.
+  if (getComputedStyle(nav).flexDirection === 'column') return
   // Measure only tab boxes. The animated slab and badge can extend beyond them.
   const tabs = nav.querySelectorAll<HTMLElement>('.nv')
   const overflows = () => {
@@ -978,7 +993,6 @@ function mountShell(): void {
   listenForClose()
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
-  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="588 545 360 363" width="30" height="30" aria-hidden="true" data-tauri-drag-region><g class="mark" fill="var(--accent, #ff7412)"><mask id="dawn-brand-cut" maskUnits="userSpaceOnUse" x="588" y="545" width="360" height="363"><rect x="588" y="545" width="360" height="363" fill="white"/><path fill="black" class="ink" d="M622 644Q615 621 636 621H690Q708 621 715 640L766 780L825 655Q852 585 916 612Q929 619 922 632Q858 618 835 671Q882 637 907 666Q868 655 814 716Q865 681 893 696Q853 696 798 766Q830 734 875 732L818 841Q807 861 790 861H749Q721 861 708 831Z"/></mask><path mask="url(#dawn-brand-cut)" d="M588 630Q588 545 673 545H863Q948 545 948 630V823Q948 908 863 908H673Q588 908 588 823Z"/></g></svg>`
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>
@@ -989,21 +1003,19 @@ function mountShell(): void {
         </div>
       </div>
 
-      <header class="top" data-tauri-drag-region>
-        <div class="brand" data-tauri-drag-region title="VODKA-RDNA, based on VODKA by skuza and VGLALALA">${brandMark}<b data-tauri-drag-region>VODKA-RDNA</b></div>
-        <nav class="nav" role="tablist" aria-label="${tx('Primary views')}">
+      <header class="top zv-rail" data-tauri-drag-region>
+        <div class="brand" data-tauri-drag-region title="ZvkVI by jmxzvk, based on VODKA-RDNA (GPL-3.0)"><img class="zv-brand-logo" src="/brand/zvk-logo.png" alt="ZVK" data-tauri-drag-region><b data-tauri-drag-region>ZvkVI</b></div>
+        <nav class="nav" role="tablist" aria-orientation="vertical" aria-label="${tx('Primary views')}">
           <span class="slab"></span>
           ${primary.map(id => `<button class="nv" id="tab-${id}" role="tab" data-tab="${id}" aria-controls="pane"
-            aria-selected="${id === primaryTab()}">${tx(id)}
+            aria-selected="${id === primaryTab()}"><span class="nv-icon" aria-hidden="true">${pages[id].icon}</span><span class="nv-text">${tx(id)}</span>
             ${id === 'System' ? '<span class="badge" id="nav-badge-system" aria-hidden="true" hidden></span>' : ''}
           </button>`).join('')}
         </nav>
         <div class="grow" data-tauri-drag-region></div>
-        <div class="rail-links">
-          <button type="button" class="rail-link releases" data-action="open-link" data-link="releases" aria-label="${tx('VODKA-RDNA releases')}" title="${tx('VODKA-RDNA releases on GitHub (VGLALALA/vodka-rdna)')}">
-            <span class="rail-link-icon">${icons.download}</span>
-            <span class="rail-link-text"><strong>${tx('Releases')}</strong><small>VGLALALA/vodka-rdna</small></span>
-          </button>
+        <div class="zv-rail-foot" data-tauri-drag-region>
+          <span>ZvkVI 1.0 · AMD Radeon</span>
+          <small>by jmxzvk · VODKA-RDNA (GPL-3.0)</small>
         </div>
       </header>
       <div id="section-tabs" class="tabs" hidden></div>

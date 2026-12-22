@@ -289,6 +289,11 @@ export const settingCopy: Record<string, SettingCopy> = {
     description: 'Turn on if the weather stops changing.',
     tag: 'Beta',
   },
+  giFineGrid: {
+    label: 'Fine-grid indirect light (GI)',
+    description:
+      "Low, medium and high global illumination use ultra's lighting grid, so rooms lit through windows have no blotches crawling over the walls. Costs a little GPU. Takes effect at the next start.",
+  },
   rain_fix: {
     label: 'Rain fix override (F10)',
     description: 'The in-game F10 override is active. Reset it to use Rain fix above.',
@@ -305,6 +310,10 @@ export const settingCopy: Record<string, SettingCopy> = {
   uiScale: { label: 'Interface size' },
   theme: { label: 'Theme' },
   autoMinimize: { label: 'While playing', description: 'The launcher comes back when you quit the game.' },
+  discordPresence: {
+    label: 'Discord presence',
+    description: 'Shows Grand Theft Auto VI on your Discord profile, with the time played, while the game runs. Needs Discord open on the PC.',
+  },
   rememberWindowState: { label: 'Remember window size' },
   desktopShortcut: {
     label: 'Desktop shortcut',
@@ -351,6 +360,16 @@ export const settingCopy: Record<string, SettingCopy> = {
     description: 'How many CPU threads prepare frames for the GPU.',
     impact: { CPU: 3 },
   },
+  graphicsApi: {
+    label: 'Graphics API',
+    description:
+      'DirectX 12 is the recommended route. Vulkan (experimental) draws through vkd3d-proton and DXVK from the vulkan folder; it prepares its own pipelines and may close the game on some AMD drivers.',
+  },
+  inputMode: {
+    label: 'Input mode',
+    description:
+      'Which devices the game listens to. Keyboard and mouse only ignores controllers (no rumble). Controller only ignores the keyboard and mouse in the game; F10 and the overlay keys still work.',
+  },
   prepareMode: {
     label: 'Shader preparation',
     description:
@@ -372,7 +391,7 @@ export const settingCopy: Record<string, SettingCopy> = {
   },
   customEnv: {
     label: 'Custom Environment Variables',
-    description: 'Extra variables for vodka.exe. They come after the launcher\'s own, so they override them.',
+    description: 'Extra variables for ZvkVI-Motor.exe. They come after the launcher\'s own, so they override them.',
   },
   lazyPipelines: {
     label: 'Compile shaders on demand',

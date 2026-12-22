@@ -346,6 +346,35 @@ pub fn prepare() -> Result<String, String> {
     ANSWER.get_or_init(load).clone()
 }
 
+/// ZvkVI, Vulkan route only: loads the effect libraries from the loader's
+/// folder before the loader does (it then takes these same modules) and
+/// shows them no `amdxc64.dll`: AMD's driver extensions crash given
+/// vkd3d-proton's device ([`crate::vulkan_route`]).
+fn hide_amd_extensions_from_effects(folder: &str) {
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+    for name in ["amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll"] {
+        let path = format!(r"{folder}\{name}");
+        if !std::path::Path::new(&path).is_file() {
+            continue;
+        }
+        let w = wide(&path);
+        // SAFETY: a terminated path; the altered search finds what the
+        // library imports in its own folder.
+        let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+        if module.is_null() {
+            tracing::warn!(library = name, "vulkan: a FidelityFX library did not load ahead of its loader");
+            continue;
+        }
+        // SAFETY: a 64-bit image just loaded, not called yet.
+        let slots = unsafe { crate::vulkan_route::hide_amd_extensions(module) };
+        tracing::info!(
+            library = name,
+            slots,
+            "vulkan: FidelityFX library shown no amdxc64.dll (AMD's Direct3D 12 extensions take no vkd3d-proton device)"
+        );
+    }
+}
+
 fn load() -> Result<String, String> {
     use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
     crate::host::host().ok_or("no host D3D12 device")?;
@@ -360,6 +389,9 @@ fn load() -> Result<String, String> {
     let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
     if module.is_null() {
         return Err(format!("no FidelityFX loader at {path}"));
+    }
+    if crate::vulkan_route::on() {
+        hide_amd_extensions_from_effects(folder.trim_end_matches(['\\', '/']));
     }
     let module = module as usize;
     let (create, destroy, configure, query, dispatch) = (
