@@ -44,6 +44,13 @@
 //! buffer, and a [`Tiles`] only once no tile is mapped to it and no
 //! submission may use it.
 //!
+//! **Ahead of need.** The kernel takes 6 to 12 ms to make 128 MiB of the card's
+//! memory ready while the card is busy (an RX 6800 XT), and a miss makes a
+//! thread of the title's or the submitting one wait for it. Where the card has
+//! room to spare ([`ROOMY`]), a thread of ours keeps a few empty heaps of each
+//! card kind ([`card_ahead`]), and those the pieces leave empty are let go by
+//! another. `LARP_CARD_HEAPS_AHEAD=0` leaves both out.
+//!
 //! **The lock.** `POOLS` protects the table of heaps and their free pieces.
 //! The driver call that makes a heap is made outside the pool lock; the heap is
 //! installed under the lock afterwards, its number looked for again there
@@ -419,6 +426,101 @@ enum Purpose {
     Normal,
     Warm,
     Refill,
+    /// An empty heap of a card kind, made by [`card_ahead_wake`]'s thread.
+    Ahead,
+}
+
+/// Whether the card has [`AHEAD_ROOM`] free under the target on a budget that
+/// is not tight, as of the last sweep ([`trim_idle_card_spare`]).
+static ROOMY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const AHEAD_ROOM: u64 = 1 << 30;
+
+fn roomy(f: &crate::cardmem::Figures, tight: bool) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !tight
+        && f.used.saturating_add(AHEAD_ROOM) < f.target()
+        && *ON.get_or_init(|| std::env::var("LARP_CARD_HEAPS_AHEAD").map_or(true, |v| v.trim() != "0"))
+}
+
+/// The empty heaps of `kind` made ahead of need (none for the PC's memory):
+/// what streaming takes of it in a frame or two.
+fn card_ahead(kind: Kind) -> usize {
+    match kind {
+        Kind::Card => 1,
+        Kind::CardTilesFixed => 4,
+        Kind::CardGeometryTiles => 2,
+        Kind::Upload | Kind::ReadBack | Kind::Shared => 0,
+    }
+}
+
+/// The empty heaps of `kind` kept when another one empties: one more than are
+/// made ahead, so that a heap taken and emptied in turn is not made and let go
+/// each time; one where the card has no room to spare.
+fn card_kept(kind: Kind, roomy: bool) -> usize {
+    if roomy && kind.on_card() { card_ahead(kind) + 1 } else { 1 }
+}
+
+fn empties(pool: &Pool) -> usize {
+    pool.heaps.iter().flatten().filter(|h| h.empty()).count()
+}
+
+/// Wakes the thread that makes the card kinds' empty heaps ([`card_ahead`]).
+fn card_ahead_wake(device: &ID3D12Device) {
+    use std::sync::{OnceLock, mpsc};
+    static WORKER: OnceLock<Option<mpsc::SyncSender<()>>> = OnceLock::new();
+    let worker = WORKER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let device = device.clone();
+        let work = move || {
+            while rx.recv().is_ok() {
+                for kind in CARD_KINDS {
+                    // (bounded: each turn makes one, and a full pool ends it)
+                    for _ in 0..card_ahead(kind) {
+                        let _growth = GROWTH[kind as usize].lock().unwrap_or_else(|e| e.into_inner());
+                        let wanted = {
+                            let pools = pools();
+                            let pool = &pools[kind as usize];
+                            pool.growth == Growth::Ready && empties(pool) < card_ahead(kind)
+                        };
+                        if !wanted
+                            || !ROOMY.load(Ordering::Relaxed)
+                            || grow_sized(&device, kind, 0, heap_size_of(kind), Purpose::Ahead).is_none()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        };
+        std::thread::Builder::new().name("larp-card-heaps".into()).spawn(work).ok().map(|_| tx)
+    });
+    if let Some(tx) = worker {
+        let _ = tx.try_send(());
+    }
+}
+
+/// Lets a card heap the pieces left empty go, on a thread of its own: the
+/// kernel takes milliseconds to take 128 MiB back, and the last piece often
+/// comes back on the submitting thread.
+fn release_apart(kind: Kind, heap: Heap) {
+    use std::sync::{OnceLock, mpsc};
+    static REAPER: OnceLock<Option<mpsc::Sender<(Kind, Heap)>>> = OnceLock::new();
+    let reaper = REAPER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<(Kind, Heap)>();
+        std::thread::Builder::new()
+            .name("larp-card-release".into())
+            .spawn(move || rx.into_iter().for_each(|(kind, heap)| release(kind, Some(heap))))
+            .ok()
+            .map(|_| tx)
+    });
+    match reaper {
+        Some(tx) => {
+            if let Err(mpsc::SendError((kind, heap))) = tx.send((kind, heap)) {
+                release(kind, Some(heap));
+            }
+        }
+        None => release(kind, Some(heap)),
+    }
 }
 
 fn publish_warm(holding: bool, pressure: bool, total: usize, empty: usize) -> bool {
@@ -486,9 +588,15 @@ fn request_growth(device: &ID3D12Device) {
     }
 }
 
-fn trim_upload(empty: usize, since: Option<u64>, now: u64, pressure: bool) -> bool {
-    pressure || (empty > 2 && since.is_some_and(|t| now.saturating_sub(t) >= UPLOAD_IDLE_MS))
+/// `short`: the PC has less than [`SHORT_RAM`] free, and one spare is enough.
+fn trim_upload(empty: usize, since: Option<u64>, now: u64, pressure: bool, short: bool) -> bool {
+    let kept = if short { 1 } else { 2 };
+    pressure || (empty > kept && since.is_some_and(|t| now.saturating_sub(t) >= UPLOAD_IDLE_MS))
 }
+
+/// Upload heaps lie in the PC's memory and cannot be paged out while the card may use them: below this much free, a
+/// spare of 128 MiB costs something in use.
+const SHORT_RAM: u64 = 2 << 30;
 
 // Preserve the original first-fit order when there is no reservation.
 fn cold_spare(
@@ -525,6 +633,7 @@ pub(crate) fn second() {
     } else {
         (None, None)
     };
+    let short = ram.is_some_and(|free| free < SHORT_RAM);
     let safe = !pressure && warm_room(memory, ram, commit, false);
     let warm = safe && warming;
     let large = active && large_retain();
@@ -559,7 +668,7 @@ pub(crate) fn second() {
             };
             let cold = pool.heaps.iter().enumerate().filter_map(|(i, slot)| {
                 let h = slot.as_ref()?;
-                (h.empty() && trim_upload(empty, h.empty_since, now, false)).then_some((i, h.size))
+                (h.empty() && trim_upload(empty, h.empty_since, now, false, short)).then_some((i, h.size))
             });
             if let Some(i) = cold_spare(cold, count, reserve) {
                 retired.extend(pool.heaps[i].take());
@@ -641,9 +750,13 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             } else {
                 one && kind == Kind::Upload && len >= MOST / 2 && needs_room(pool)
             };
+            let card = kind.on_card() && ROOMY.load(Ordering::Relaxed) && empties(pool) < card_ahead(kind);
             drop(pools);
             if ahead {
                 request_growth(device);
+            }
+            if card {
+                card_ahead_wake(device);
             }
             return Some(result);
         }
@@ -660,6 +773,9 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     }
     let made = grow(device, kind, len)?;
     drop(growth);
+    if kind.on_card() && ROOMY.load(Ordering::Relaxed) {
+        card_ahead_wake(device);
+    }
     let ahead = if active {
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
@@ -710,8 +826,13 @@ fn grow_sized(
         Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
     };
     let mut heap: Option<ID3D12Heap> = None;
+    let started = std::time::Instant::now();
     // SAFETY: plain creation.
     let made = unsafe { device.CreateHeap(&desc, &mut heap) };
+    if purpose == Purpose::Normal {
+        // A caller waits for this one.
+        crate::host::note_hitch_us(crate::host::HITCH_HEAP_MAKE, started.elapsed().as_micros() as u64);
+    }
     let error = made.as_ref().err().map(|e| e.code());
     let Some(heap) = made.ok().and(heap) else {
         if len == 0 {
@@ -733,7 +854,7 @@ fn grow_sized(
     };
     // The driver can take longer than a maintenance tick. This sample
     // already includes the new heap. Never charge for it a second time.
-    if purpose != Purpose::Normal && !warm_room(
+    if matches!(purpose, Purpose::Warm | Purpose::Refill) && !warm_room(
         crate::host::host().and_then(|h| h.video_memory()),
         crate::host::available_physical_ram(), crate::host::available_commit_headroom(), false,
     ) {
@@ -779,6 +900,7 @@ fn grow_sized(
                 let target = pool.flow.target(crate::host::now_ms(), nominal);
                 !pressure && !holding && space(pool).needs(target, nominal)
             }
+            Purpose::Ahead => ROOMY.load(Ordering::Relaxed) && empties(pool) < card_kept(kind, true),
             Purpose::Normal => unreachable!(),
         };
         if !admit || pool.growth != Growth::Ready {
@@ -818,6 +940,7 @@ fn give(kind: Kind, heap: usize, at: u64, len: u64) {
 /// "Heaps go back").
 fn put_back(kind: Kind, heap: usize, mut at: u64, mut len: u64) {
     let retain = kind == Kind::Upload && crate::perf_flags::upload_heap_retain();
+    let kept = card_kept(kind, ROOMY.load(Ordering::Relaxed));
     let released = {
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
@@ -847,14 +970,18 @@ fn put_back(kind: Kind, heap: usize, mut at: u64, mut len: u64) {
         if retain && pool.heaps.iter().flatten().filter(|h| h.empty()).count() <= UPLOAD_LIMIT {
             return;
         }
-        if pool.heaps.iter().enumerate().any(|(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty)) {
+        // (this one counts among them)
+        if empties(pool) > kept {
             pool.heaps[heap].take()
         } else {
             None
         }
     };
     // Dropped outside the lock: the host's release of the heap.
-    release(kind, released);
+    match released {
+        Some(heap) if kind.on_card() => release_apart(kind, heap),
+        released => release(kind, released),
+    }
 }
 
 fn release(kind: Kind, released: Option<Heap>) {
@@ -889,6 +1016,7 @@ pub(crate) fn trim_idle_card_spare() {
     let Some(f) = crate::cardmem::figures() else { return };
     let urgent = crate::cardmem::take_urgent_trim();
     let over_budget = urgent || f.used > f.budget;
+    ROOMY.store(!over_budget && roomy(&f, crate::cardmem::tight_budget()), Ordering::Relaxed);
     if !over_budget && (!crate::cardmem::tight_budget() || f.used < f.target()) {
         return;
     }
@@ -942,11 +1070,33 @@ mod tests {
     }
 
     #[test]
+    fn card_heaps_are_kept_ahead_only_where_the_card_has_room() {
+        for kind in [Kind::Card, Kind::CardTilesFixed, Kind::CardGeometryTiles] {
+            // No room: one spare, as before. Room: more are kept than are made, so that
+            // one taken and emptied again and again is neither made nor let go.
+            assert_eq!(card_kept(kind, false), 1);
+            assert!(card_ahead(kind) >= 1 && card_kept(kind, true) > card_ahead(kind));
+        }
+        for kind in [Kind::Upload, Kind::ReadBack, Kind::Shared] {
+            assert_eq!((card_ahead(kind), card_kept(kind, true)), (0, 1));
+        }
+        // What they come to on a card with room: at most 256 + 20 + 96 MiB.
+        let most = card_kept(Kind::Card, true) as u64 * HEAP
+            + card_kept(Kind::CardTilesFixed, true) as u64 * FIXED_TILE_HEAP
+            + card_kept(Kind::CardGeometryTiles, true) as u64 * geometry_heap_size(4 << 20, false);
+        assert!(most <= AHEAD_ROOM / 2, "{most}");
+    }
+
+    #[test]
     fn upload_bursts_hold_spares_only_while_useful() {
-        assert!(!trim_upload(3, Some(20), UPLOAD_IDLE_MS + 19, false));
-        assert!(trim_upload(3, Some(20), UPLOAD_IDLE_MS + 20, false));
-        assert!(!trim_upload(2, Some(20), UPLOAD_IDLE_MS + 20, false));
-        assert!(trim_upload(1, Some(20), 20, true));
+        assert!(!trim_upload(3, Some(20), UPLOAD_IDLE_MS + 19, false, false));
+        assert!(trim_upload(3, Some(20), UPLOAD_IDLE_MS + 20, false, false));
+        assert!(!trim_upload(2, Some(20), UPLOAD_IDLE_MS + 20, false, false));
+        assert!(trim_upload(1, Some(20), 20, true, false));
+        // Short of memory, one spare is enough, and it stays as long as before.
+        assert!(trim_upload(2, Some(20), UPLOAD_IDLE_MS + 20, false, true));
+        assert!(!trim_upload(2, Some(20), UPLOAD_IDLE_MS + 19, false, true));
+        assert!(!trim_upload(1, Some(20), UPLOAD_IDLE_MS + 20, false, true));
     }
 
     #[test]

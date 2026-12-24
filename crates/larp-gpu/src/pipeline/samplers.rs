@@ -109,30 +109,30 @@ pub(crate) fn prime(device: &ID3D12Device) {
 /// made.
 pub(crate) fn places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u8> {
     let mut name = ordered_places(device, samplers);
-    name.extend(raised_tag(samplers, crate::sampler::anisotropy_floor()));
+    name.extend(level_tag(samplers, crate::sampler::anisotropy_level()));
     name
 }
 
-/// The anisotropic filters (`D3D12_FILTER_ANISOTROPIC` 0x55 and its
-/// comparison, minimum and maximum forms).
+/// The anisotropic filter that averages (`D3D12_FILTER_ANISOTROPIC`, 0x55):
+/// its comparison, minimum and maximum forms keep the title's level.
 fn anisotropic(filter: u32) -> bool {
-    filter & 0x7f == 0x55
+    filter & 0x1ff == 0x55
 }
 
 /// The level a static sampler filters at on the host (`LARP_ANISOTROPY`
-/// raises the anisotropic ones).
+/// or the settings may set the anisotropic ones').
 pub(crate) fn host_anisotropy(filter: u32, level: u32) -> u32 {
-    crate::sampler::raised(level, anisotropic(filter), crate::sampler::anisotropy_floor())
+    crate::sampler::level_for(level, anisotropic(filter), crate::sampler::anisotropy_level())
 }
 
 /// What a blob's name takes when `LARP_ANISOTROPY` changes one of its
 /// pipeline's samplers: such a pipeline has another root signature, so its
 /// saved blob is another file, and the blobs saved without the switch stay
 /// good for a start without it. Empty when nothing changes.
-fn raised_tag(samplers: &[StaticSampler], floor: Option<u32>) -> Vec<u8> {
+fn level_tag(samplers: &[StaticSampler], floor: Option<u32>) -> Vec<u8> {
     let changed = samplers
         .iter()
-        .any(|s| crate::sampler::raised(s.max_anisotropy, anisotropic(s.filter), floor) != s.max_anisotropy);
+        .any(|s| crate::sampler::level_for(s.max_anisotropy, anisotropic(s.filter), floor) != s.max_anisotropy);
     match floor {
         Some(n) if changed => [b"anisotropy at least".as_slice(), &n.to_le_bytes()].concat(),
         _ => Vec::new(),
@@ -374,11 +374,11 @@ mod anisotropy_tests {
     fn a_raised_sampler_names_another_blob_and_an_unchanged_one_does_not() {
         let four = || TITLE.iter().find(|w| anisotropic(w[0]) && w[5] == 4).map(sampler).expect("a 4x sampler");
         let linear = || TITLE.iter().find(|w| !anisotropic(w[0])).map(sampler).expect("a linear sampler");
-        assert!(raised_tag(&[four(), linear()], None).is_empty());
-        assert!(raised_tag(&[linear()], Some(16)).is_empty());
-        let tag = raised_tag(&[linear(), four()], Some(16));
-        assert!(!tag.is_empty() && tag != raised_tag(&[four()], Some(8)));
-        assert!(raised_tag(&[four()], Some(4)).is_empty());
+        assert!(level_tag(&[four(), linear()], None).is_empty());
+        assert!(level_tag(&[linear()], Some(16)).is_empty());
+        let tag = level_tag(&[linear(), four()], Some(16));
+        assert!(!tag.is_empty() && tag != level_tag(&[four()], Some(8)));
+        assert!(level_tag(&[four()], Some(4)).is_empty());
         let mut levels: Vec<u32> = TITLE.iter().filter(|w| anisotropic(w[0])).map(|w| w[5]).collect();
         levels.sort_unstable();
         assert_eq!(levels, vec![2, 4, 4, 4, 8]);

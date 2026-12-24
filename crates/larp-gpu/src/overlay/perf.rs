@@ -568,9 +568,9 @@ mod sampler {
         }
     }
 
-    /// One of the title's frames reached the host's present (on either
-    /// path). Hidden, this is a counter add and one atomic read.
-    pub(crate) fn frame() {
+    /// One of the title's frames was presented (on either path), at `now`.
+    /// Hidden, this is a counter add and one atomic read.
+    pub(crate) fn frame(now: Instant) {
         advisor::frame();
         if Size::of(toggles()) == Size::Off {
             return;
@@ -580,7 +580,6 @@ mod sampler {
         if Size::of(t) == Size::Off {
             return;
         }
-        let now = Instant::now();
         if held.as_ref().is_none_or(|s| s.toggles != t) {
             *held = Some(Sampler::new(t, now));
         }

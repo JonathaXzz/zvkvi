@@ -16,6 +16,14 @@
 //! it; the structures and numbers below are that header's. Only on an AMD
 //! host, and asked for by the `anti_lag` option (`LARP_ANTI_LAG`, default
 //! on): what is asked is given to the driver at the next tick.
+//!
+//! While frame generation runs, the delay is not used ([`HELD`]). The mode is
+//! on all the same, because it takes the place of the Anti-Lag of the driver's
+//! own settings (Adrenalin), which knows nothing of generated pictures: that
+//! one keeps the title's thread in `Present` until the card reaches the
+//! picture, so the next frame came late and the card stood idle. RX 6800 XT,
+//! XeSS frame generation 2x, frames of 38 ms: 4.2 ms of idle card a frame with
+//! it, none without; 24.4 frames a second against 26.0.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
@@ -90,6 +98,9 @@ static WANTED: AtomicU8 = AtomicU8::new(1);
 static GIVEN: AtomicU8 = AtomicU8::new(NONE);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 const NONE: u8 = u8::MAX;
+/// Given: on, but never asked for its delay (`LARP_ANTI_LAG_HOLD=0`: off, as
+/// the driver's own settings have it).
+const HELD: u8 = 2;
 
 static DELAYS: AtomicU64 = AtomicU64::new(0);
 static DELAYED_US: AtomicU64 = AtomicU64::new(0);
@@ -185,28 +196,34 @@ fn api() -> Option<&'static Api> {
     API.get()?.as_ref().ok()
 }
 
-/// What is asked for, but off while XeSS frame generation runs Intel's XeLL
-/// pacer (two limiters on one frame; Reflex pauses there too).
+/// What is asked for, but without its delay while XeSS frame generation runs
+/// Intel's XeLL pacer (two limiters on one frame; Reflex pauses there too).
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
-    if wanted != 0 && crate::xefg::on() {
+    if crate::xefg::on() {
         static SAID: AtomicBool = AtomicBool::new(false);
-        if !SAID.swap(true, Relaxed) {
+        if wanted != 0 && !SAID.swap(true, Relaxed) {
             tracing::info!("Anti-Lag 2: paused while XeSS frame generation uses Intel XeLL");
         }
-        return 0;
+        return held();
     }
     // And while the layer's own frame generation runs: with it, the driver's
     // delay held every frame about 200 ms (5 fps) on RX 9070 cards
     // (LARP_ANTILAG_WITH_FG=1 keeps both, for testing).
-    if wanted != 0 && crate::dlssfg::running().is_some() && !with_fg() {
+    if crate::dlssfg::running().is_some() && !(wanted != 0 && with_fg()) {
         static SAID: AtomicBool = AtomicBool::new(false);
-        if !SAID.swap(true, Relaxed) {
+        if wanted != 0 && !SAID.swap(true, Relaxed) {
             tracing::info!("Anti-Lag 2: paused while frame generation runs");
         }
-        return 0;
+        return held();
     }
     wanted
+}
+
+/// What the driver is given while frame generation runs.
+fn held() -> u8 {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("LARP_ANTI_LAG_HOLD").is_none_or(|v| v != "0")) { HELD } else { 0 }
 }
 
 fn with_fg() -> bool {
@@ -238,8 +255,13 @@ fn give(wanted: u8) {
                 tracing::warn!(?hr, "Anti-Lag 2: the driver refused the mode");
                 false
             } else {
-                tracing::info!(on, "Anti-Lag 2: {}", if on { "on; the update thread waits before each game tick for as long as the driver says" } else { "off" });
-                on
+                let how = match wanted {
+                    0 => "off",
+                    HELD => "on without its delay, in place of the driver's own Anti-Lag, while frame generation runs",
+                    _ => "on; the update thread waits before each game tick for as long as the driver says",
+                };
+                tracing::info!(on, "Anti-Lag 2: {how}");
+                wanted == 1
             }
         }
     };

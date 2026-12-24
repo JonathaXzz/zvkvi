@@ -57,6 +57,13 @@ struct Look {
     marks: Vec<(u32, u8, u32, u32, u64)>,
     /// Frame, host queue, first and last timestamp of each list.
     lists: Vec<(u32, u8, u64, u64)>,
+    /// Of each list, the kind that took longest in it.
+    mostly: Vec<u32>,
+    /// By the kind [`crate::cardzones::mark`] was given: ticks, commands.
+    costs: HashMap<u64, (u64, u32)>,
+    /// `crate::shortsends`'s counts at the start, and at the end what was
+    /// added.
+    ended: [u64; 2],
     /// Frames with a list that had no heap of timestamps.
     short: HashSet<u32>,
     /// Between the presents, in milliseconds.
@@ -74,6 +81,9 @@ impl Look {
             names: HashMap::new(),
             marks: Vec::new(),
             lists: Vec::new(),
+            mostly: Vec::new(),
+            costs: HashMap::new(),
+            ended: crate::shortsends::counts(),
             short: HashSet::new(),
             presents: BTreeMap::new(),
             full: (0, 0),
@@ -81,7 +91,7 @@ impl Look {
     }
 
     /// [`landed`] for a frame looked at.
-    fn landed<'a>(&mut self, queue: u8, frame: u32, missed: u32, marks: impl Iterator<Item = (&'a str, u32)>, t: &[u64]) {
+    fn landed<'a>(&mut self, queue: u8, frame: u32, missed: u32, marks: impl Iterator<Item = Marked<'a>>, t: &[u64]) {
         if t.len() < 2 {
             return;
         }
@@ -93,16 +103,35 @@ impl Look {
             self.full.0 += 1;
             self.full.1 += u64::from(missed);
         }
-        for ((name, waits), t) in marks.zip(t.windows(2)) {
+        let mut most = (0, 0);
+        for (mark, t) in marks.zip(t.windows(2)) {
             let next = self.names.len() as u32;
-            let kind = match self.names.get(name) {
+            let kind = match self.names.get(mark.name) {
                 Some(&kind) => kind,
-                None => *self.names.entry(name.to_owned()).or_insert(next),
+                None => *self.names.entry(mark.name.to_owned()).or_insert(next),
             };
-            self.marks.push((frame, queue, kind, waits, t[1].saturating_sub(t[0])));
+            let ticks = t[1].saturating_sub(t[0]);
+            self.marks.push((frame, queue, kind, mark.waits, ticks));
+            most = most.max((ticks, kind));
+            // (What a list has no room for runs under its last mark.)
+            if missed == 0 {
+                let cost = self.costs.entry(mark.what).or_default();
+                *cost = (cost.0 + ticks, cost.1 + mark.works.max(1));
+            }
         }
         self.lists.push((frame, queue, t[0], t[t.len() - 1]));
+        self.mostly.push(most.1);
     }
+}
+
+/// A mark of a list that has landed: the kind it was given
+/// ([`crate::cardzones::mark`]), its name, and the barrier calls and the
+/// commands behind it.
+pub(crate) struct Marked<'a> {
+    pub(crate) what: u64,
+    pub(crate) name: &'a str,
+    pub(crate) waits: u32,
+    pub(crate) works: u32,
 }
 
 fn look() -> std::sync::MutexGuard<'static, Option<Look>> {
@@ -192,6 +221,8 @@ pub(crate) fn frame() {
             look.presents.insert(done, took);
             if over {
                 look.end = Some(done);
+                let now = crate::shortsends::counts();
+                look.ended = [now[0] - look.ended[0], now[1] - look.ended[1]];
             }
         }
         if over {
@@ -226,10 +257,9 @@ fn family(name: &str) -> Option<&str> {
     Some(name.strip_suffix(')')?.rsplit_once(" (")?.1).filter(|f| !f.contains(' '))
 }
 
-/// A list begun in `frame` ran on host queue `queue`: its marks' names with
-/// the barrier calls behind each, their timestamps with the close's behind
-/// them, and the marks it had no room for.
-pub(crate) fn landed<'a>(queue: usize, frame: u32, missed: u32, marks: impl Iterator<Item = (&'a str, u32)>, t: &[u64]) {
+/// A list begun in `frame` ran on host queue `queue`: its marks, their
+/// timestamps with the close's behind them, and the marks it had no room for.
+pub(crate) fn landed<'a>(queue: usize, frame: u32, missed: u32, marks: impl Iterator<Item = Marked<'a>>, t: &[u64]) {
     if let Some(look) = look().as_mut().filter(|l| frame >= l.first && l.end.is_none_or(|end| frame < end)) {
         look.landed(queue as u8, frame, missed, marks, t);
     }
@@ -327,11 +357,11 @@ fn frames(look: &Look, hz: u64) -> Vec<Frame> {
 
 /// The kinds typically heaviest that are printed, the frames that took
 /// longest, and the kinds of each.
-const KINDS: usize = 26;
+const KINDS: usize = 60;
 const LONGEST: usize = 4;
 const MORE: usize = 6;
 /// The families of programs that are printed.
-const FAMILIES: usize = 10;
+const FAMILIES: usize = 20;
 
 /// The families typically heaviest, of more than one program each: what a
 /// frame spends in all of a family's programs, how many of them ran and the
@@ -367,6 +397,49 @@ fn families(seen: &[Frame], names: &[&str]) -> Vec<String> {
             )
         })
         .collect()
+}
+
+/// How long the graphics queue's lists were, which nothing of another queue
+/// comes between (`crate::shortsends`): how many a frame has, those of over
+/// 2 ms, and what the longest are made of.
+fn lengths(look: &Look, seen: &[Frame], hz: u64, names: &[&str]) -> String {
+    const LONG: f64 = 2.0;
+    const LISTED: usize = 6;
+    let whole: HashSet<u32> = seen.iter().map(|f| f.number).collect();
+    let mut frames: HashMap<u32, (f64, f64, f64)> = HashMap::new();
+    let mut long: HashMap<u32, (u32, f64)> = HashMap::new();
+    for (&(frame, queue, start, end), &mostly) in look.lists.iter().zip(&look.mostly) {
+        if usize::from(queue) != crate::queues::GRAPHICS || !whole.contains(&frame) {
+            continue;
+        }
+        let ms = end.saturating_sub(start) as f64 * 1e3 / hz as f64;
+        let of = frames.entry(frame).or_default();
+        (of.0, of.2) = (of.0 + 1.0, of.2.max(ms));
+        if ms > LONG {
+            of.1 += 1.0;
+            let kind = long.entry(mostly).or_default();
+            *kind = (kind.0 + 1, kind.1.max(ms));
+        }
+    }
+    let typical = |get: fn(&(f64, f64, f64)) -> f64| median(&mut frames.values().map(get).collect::<Vec<_>>());
+    let mut long: Vec<_> = long.into_iter().collect();
+    long.sort_by(|a, b| b.1.1.total_cmp(&a.1.1).then(a.0.cmp(&b.0)));
+    let long: Vec<String> = long
+        .iter()
+        .take(LISTED)
+        .map(|&(kind, (n, ms))| format!("{} up to {ms:.1} ({:.2} a frame)", names[kind as usize], f64::from(n) / frames.len().max(1) as f64))
+        .collect();
+    let presents = look.presents.len().max(1) as f64;
+    format!(
+        "a look at the card's time: lists: {:.0} a frame, {:.0} of over {LONG} ms, the longest {:.1} ms, by the median; those of \
+         over {LONG} ms by what takes most of them: {}; {:.1} ended early and {:.1} sends more a frame (LARP_FG_SHORT_SENDS)",
+        typical(|f| f.0),
+        typical(|f| f.1),
+        typical(|f| f.2),
+        if long.is_empty() { "none".to_owned() } else { long.join("; ") },
+        look.ended[0] as f64 / presents,
+        look.ended[1] as f64 / presents,
+    )
 }
 
 /// The report of a look, or why there is none.
@@ -412,6 +485,7 @@ fn report(look: &Look, hz: u64) -> Result<Vec<String>, String> {
             look.full.0, look.full.1
         ));
     }
+    lines.push(lengths(look, &seen, hz, &names));
     seen.sort_by(|a, b| b.whole.total_cmp(&a.whole));
     for f in seen.iter().take(LONGEST).filter(|f| f.whole > whole * 1.2) {
         let mut more: Vec<_> =
@@ -438,7 +512,11 @@ fn report(look: &Look, hz: u64) -> Result<Vec<String>, String> {
 }
 
 fn print(look: &Look, hz: u64) {
-    match report(look, hz.max(1)) {
+    let hz = hz.max(1);
+    for (&what, &(ticks, commands)) in &look.costs {
+        crate::shortsends::learn(what, ticks as f64 * 1e3 / hz as f64, commands);
+    }
+    match report(look, hz) {
         Ok(lines) => lines.iter().for_each(|line| tracing::info!("{line}")),
         Err(why) => tracing::info!("a look at the card's time: nothing to say of it ({why})"),
     }
@@ -470,6 +548,7 @@ mod tests {
             look.marks.push((frame, crate::queues::GRAPHICS as u8, 0, 0, shade));
             look.marks.push((frame, crate::queues::GRAPHICS as u8, 1, 0, 5));
             look.lists.push((frame, crate::queues::GRAPHICS as u8, at, at + shade + 5));
+            look.mostly.push(0);
             look.presents.insert(frame, 20.0);
             at += shade + 10;
         }
@@ -484,10 +563,12 @@ mod tests {
         assert_eq!(seen.len(), 19);
         assert!(seen.iter().all(|f| (f.bare - 5.0).abs() < 1e-9));
         let lines = report(&look, 1000).unwrap();
-        assert_eq!(lines.len(), 2);
+        assert_eq!(lines.len(), 3);
         assert!(lines[0].contains("20.0 from one frame") && lines[0].contains("shade 10.00; blur 5.00"), "{}", lines[0]);
-        assert!(lines[1].contains("frame 7 took 40.0 ms") && lines[1].contains("shade 30.00 (+20.00)"), "{}", lines[1]);
-        assert!(!lines[1].contains("blur"));
+        assert!(lines[1].contains("lists: 1 a frame, 1 of over 2 ms, the longest 15.0 ms"), "{}", lines[1]);
+        assert!(lines[1].contains("most of them: shade up to 35.0 (1.00 a frame)"), "{}", lines[1]);
+        assert!(lines[2].contains("frame 7 took 40.0 ms") && lines[2].contains("shade 30.00 (+20.00)"), "{}", lines[2]);
+        assert!(!lines[2].contains("blur"));
     }
 
     /// Each frame's first list is sent ahead and runs before the main one of
@@ -522,12 +603,18 @@ mod tests {
         let at = |frame: u32| 1000 + u64::from(frame) * 1000;
         for frame in 0..12u32 {
             let names: Vec<String> = (0..300).map(|i| of_family(&format!("compute {i:016x}"), "CS_Resolve")).collect();
-            let marks = names.iter().map(|n| (n.as_str(), 1)).chain([("compute ff (CS_Alone)", 7)]);
+            let mark = |what, name, waits| Marked { what, name, waits, works: 2 };
+            let marks = names.iter().map(|n| mark(1, n.as_str(), 1)).chain([mark(2, "compute ff (CS_Alone)", 7)]);
             let t: Vec<u64> = (0..=300).map(|i| at(frame) + i * 2).chain([at(frame) + 650]).collect();
             look.presents.insert(frame, 20.0);
             look.landed(crate::queues::GRAPHICS as u8, frame, 3, marks, &t);
         }
         assert_eq!(look.full, (12, 36));
+        // Of lists with work under the wrong mark nothing is learned.
+        assert!(look.costs.is_empty());
+        let marks = [(1, 0), (2, 3), (1, 4)].map(|(what, works)| Marked { what, name: "a", waits: 0, works });
+        look.landed(crate::queues::GRAPHICS as u8, 12, 0, marks.into_iter(), &[10, 30, 90, 100]);
+        assert_eq!((look.costs[&1], look.costs[&2]), ((30, 5), (60, 3)));
         let lines = report(&look, 1000).unwrap();
         assert!(lines[1].ends_with("by the median: CS_Resolve 600.00 (300 runs, 300 barrier calls)"), "{}", lines[1]);
         assert!(lines[2].contains("12 lists had no room for 36 more marks"), "{}", lines[2]);
@@ -537,7 +624,7 @@ mod tests {
     fn a_frame_not_seen_whole_is_left_out() {
         let mut look = gathered();
         look.short.insert(7);
-        assert_eq!(report(&look, 1000).unwrap().len(), 1);
+        assert_eq!(report(&look, 1000).unwrap().len(), 2);
         look.lists.truncate(8);
         assert!(report(&look, 1000).is_err());
     }

@@ -39,6 +39,11 @@
 //! interface is made from the console's layout and that file
 //! ([`without_translation`]).
 //!
+//! A replacement written for another layer's root views comes with `.cbvs`,
+//! `.srvs`, `.tsrvs` or `.tuavs` files that say where they are bound
+//! ([`PROMOTED`]). This layer binds none of them: such a program keeps its
+//! translation, and the folder's reading says so in one line.
+//!
 //! The program can bring some replacements itself ([`built_in`]): on a Radeon
 //! they are used in place of the folder's of the same name, unless
 //! `LARP_GUARDED_SHADERS=0`.
@@ -241,16 +246,22 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
 }
 
 /// Takes the replacements the program brings itself: `<hash>.<stage>`, the
-/// container and its `.views` text. Called before [`open`]. How many are
-/// usable.
-pub fn built_in(brought: &[(&str, &[u8], &str)]) -> usize {
+/// container, its `.views` text and its `.interface` text (empty: none).
+/// Called before [`open`]. How many are usable.
+pub fn built_in(brought: &[(&str, &[u8], &str, &str)]) -> usize {
     BUILT_IN
         .get_or_init(|| {
             let mut files = HashMap::new();
-            for (name, bytes, declared) in brought {
+            for (name, bytes, declared, interface) in brought {
                 let name = format!("{name}.dxil");
                 let loaded = load_bytes(&name, Path::new("(built in)").join(&name), bytes.to_vec()).and_then(|(key, mut file)| {
-                    (file.views, file.heap) = parse_views(declared)?;
+                    // One that comes without that text declares no structure, as a file of the folder without one.
+                    if !declared.is_empty() {
+                        (file.views, file.heap) = parse_views(declared)?;
+                    }
+                    if !interface.is_empty() {
+                        file.interface = Some(parse_interface(interface)?);
+                    }
                     Ok((key, file))
                 });
                 match loaded {
@@ -410,6 +421,25 @@ fn retired(name: &str) -> bool {
     RETIRED.iter().any(|r| name.strip_prefix(r).is_some_and(|rest| rest.starts_with('.')))
 }
 
+/// The files by which a replacement says where another layer binds it root
+/// views of its own (VODKA's promoted constant buffers, buffers and
+/// textures, from its 0.7.2 on). None of them is bound here.
+const PROMOTED: [&str; 4] = ["cbvs", "srvs", "tsrvs", "tuavs"];
+
+/// `paths` without the programs that come with a [`PROMOTED`] file (all
+/// files of theirs), and those programs, as `<hash>.<stage>`.
+fn without_promoted(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<String>) {
+    let program = |p: &Path| p.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
+    let mut others: Vec<String> = paths
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| PROMOTED.iter().any(|x| e == *x)))
+        .map(|p| program(p))
+        .collect();
+    others.sort();
+    others.dedup();
+    (paths.into_iter().filter(|p| others.binary_search(&program(p)).is_err()).collect(), others)
+}
+
 fn read(dir: &Path) -> Result<HashMap<ReplacementKey, File>, String> {
     let mut files = HashMap::new();
     let mut refused = 0u64;
@@ -417,6 +447,13 @@ fn read(dir: &Path) -> Result<HashMap<ReplacementKey, File>, String> {
         .map_err(|e| format!("the replacement shaders' folder {} cannot be read: {e}", dir.display()))?;
     let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
     paths.sort();
+    let (paths, others) = without_promoted(paths);
+    if !others.is_empty() {
+        tracing::info!(
+            programs = others.join(", "),
+            "shader replacements written for another layer's root views: not used here, the translations are"
+        );
+    }
     let (declarations, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "views"));
     let (interfaces, paths): (Vec<PathBuf>, Vec<PathBuf>) =
@@ -565,7 +602,11 @@ fn parse_views(text: &str) -> Result<(Vec<View>, bool), String> {
 
 /// What an `.interface` file declares ([`Interface`]).
 fn read_interface(path: &Path) -> Result<Interface, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("unreadable: {e}"))?;
+    parse_interface(&std::fs::read_to_string(path).map_err(|e| format!("unreadable: {e}"))?)
+}
+
+/// [`read_interface`], from the file's text.
+fn parse_interface(text: &str) -> Result<Interface, String> {
     let mut f = Interface::default();
     for (n, line) in text.lines().enumerate() {
         let line = line.split('#').next().unwrap_or_default().trim();
@@ -1049,7 +1090,10 @@ pub(crate) fn report() {
 
 #[cfg(test)]
 mod tests {
-    use super::{FACE_RIG, File, ReplacementHash, active_key, face_rig_supported, identity_of, key, preferred, retired};
+    use super::{
+        FACE_RIG, File, ReplacementHash, active_key, face_rig_supported, identity_of, key, preferred, retired,
+        without_promoted,
+    };
     use std::collections::HashMap;
     use std::path::PathBuf;
 
@@ -1113,6 +1157,35 @@ mod tests {
         assert!(!retired("adc5c689b0552cc2.meshx.dxil"));
         assert!(!retired("adc5c689b0552cc2.pixel.dxil"));
         assert!(!retired("0000caed66eea3b1.compute.dxil"));
+    }
+
+    #[test]
+    fn programs_for_another_layers_root_views_are_left_out_whole() {
+        let names = |v: &[&str]| v.iter().map(|n| PathBuf::from("folder").join(n)).collect::<Vec<_>>();
+        let (left, others) = without_promoted(names(&[
+            "2dc364df5d3278b8.compute.cbvs",
+            "2dc364df5d3278b8.compute.dxil",
+            "2dc364df5d3278b8.compute.srvs",
+            "2dc364df5d3278b8.pixel.dxil",
+            "34fb51b8a0312e82.compute.dxil",
+            "34fb51b8a0312e82.compute.tuavs",
+            "34fb51b8a0312e82.compute.views",
+            "36f04a4ed0ad1d9b.compute.dxil",
+            "36f04a4ed0ad1d9b.compute.views",
+            "readme",
+        ]));
+        assert_eq!(others, ["2dc364df5d3278b8.compute", "34fb51b8a0312e82.compute"]);
+        assert_eq!(
+            left,
+            names(&[
+                "2dc364df5d3278b8.pixel.dxil",
+                "36f04a4ed0ad1d9b.compute.dxil",
+                "36f04a4ed0ad1d9b.compute.views",
+                "readme",
+            ])
+        );
+        let all = names(&["36f04a4ed0ad1d9b.compute.dxil", "36f04a4ed0ad1d9b.compute.views"]);
+        assert_eq!(without_promoted(all.clone()), (all, Vec::new()));
     }
 
     #[test]

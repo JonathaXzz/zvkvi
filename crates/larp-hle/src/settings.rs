@@ -428,7 +428,12 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::RayReconstruction | Target::NeuralRendering | Target::ScreenEffect(_) | Target::Hdr | Target::RainFix => {
+        Target::RayReconstruction
+        | Target::NeuralRendering
+        | Target::ScreenEffect(_)
+        | Target::Hdr
+        | Target::RainFix
+        | Target::InterfaceApart => {
             match text.trim().to_ascii_lowercase().as_str() {
                 "0" | "off" | "false" | "no" => Some(0.0),
                 "1" | "on" | "true" | "yes" => Some(1.0),
@@ -450,6 +455,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "overlay_opacity" => panels::parse_percent_env(&text, 40, 100),
             _ => panels::parse_percent_env(&text, 75, 200),
         },
+        // `game`, or a level from 2 to 16.
+        Target::Anisotropy => larp_gpu::parse_anisotropy(&text).map(f64::from),
         Target::PerfAlerts => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
     };
     match value {
@@ -503,7 +510,10 @@ fn ours(target: Target, value: Option<f64>) {
             larp_gpu::nr::ask_look(look, value);
         }
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
+        Target::InterfaceApart => larp_gpu::xefg::ask_interface_apart(value != Some(0.0)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
+        // Read once, at the first sampler or pipeline.
+        Target::Anisotropy => larp_gpu::ask_anisotropy(value.map(|v| v as u32)),
         Target::SwapFaceButtons => SWAP_FACE_BUTTONS.store(value == Some(1.0), Ordering::Relaxed),
         Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
@@ -563,7 +573,7 @@ fn ours_status(def: &Setting) -> String {
         Target::NeuralRendering | Target::NeuralRenderingScale | Target::NeuralReuse | Target::NeuralLook(_) => {
             larp_gpu::nr::status()
         }
-        Target::FrameGenerator => larp_gpu::dlssfg::status(),
+        Target::FrameGenerator | Target::InterfaceApart => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::DisplayMode => larp_gpu::display_mode_status(),
         Target::Hdr | Target::HdrPaperWhite => larp_gpu::hdr::status(),
@@ -581,6 +591,7 @@ fn ours_status(def: &Setting) -> String {
         }
         Target::PerfAlerts => larp_gpu::overlay::advisor::status(),
         Target::PanelScale
+        | Target::Anisotropy
         | Target::SwapFaceButtons
         | Target::RainFix
         | Target::FirstPerson
@@ -608,7 +619,7 @@ pub fn prepare_shaders(path: Option<&std::path::Path>) -> std::io::Result<bool> 
     let file = file::File::parse(&text);
     let opts = read_options(&file, true, env).map_err(std::io::Error::other)?;
     for o in opts {
-        if matches!(o.def.target, Target::ScreenEffect(_)) {
+        if matches!(o.def.target, Target::ScreenEffect(_) | Target::Anisotropy) {
             ours(o.def.target, o.written());
         }
     }
@@ -950,7 +961,9 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::NeuralLook(_)
             | Target::FrameGeneration
             | Target::FrameGenerator
+            | Target::InterfaceApart
             | Target::TextureDetail
+            | Target::Anisotropy
             | Target::SwapFaceButtons
             | Target::FirstPerson
             | Target::ScreenEffect(_)
@@ -1001,7 +1014,9 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::NeuralLook(_)
             | Target::FrameGeneration
             | Target::FrameGenerator
+            | Target::InterfaceApart
             | Target::TextureDetail
+            | Target::Anisotropy
             | Target::SwapFaceButtons
             | Target::FirstPerson
             | Target::ScreenEffect(_)
@@ -1806,6 +1821,16 @@ mod tests {
         assert_eq!(opt.written(), Some(45.0));
         opt.running = parse(def, "default").unwrap();
         assert_eq!(opt.written(), None);
+    }
+
+    #[test]
+    fn the_hud_is_kept_out_of_generated_frames_unless_switched_off() {
+        let def = SETTINGS.iter().find(|s| s.key == "hud_outside_generation").unwrap();
+        assert_eq!((def.target, def.when, def.env), (Target::InterfaceApart, When::Now, Some("LARP_XESS_FG_UI")));
+        assert_eq!(def.target.layer_default(), Some("on"));
+        assert_eq!(def.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), [("off", 0.0), ("on", 1.0)]);
+        // One of the layer's own: nothing of the title's settings block is touched for it.
+        assert!(!def.target.in_block());
     }
 
     #[test]

@@ -22,6 +22,7 @@ mod registry;
 pub mod rainrange;
 pub mod runtime;
 pub mod settings;
+pub mod spatial_fallback;
 pub mod vehicle;
 pub mod world;
 

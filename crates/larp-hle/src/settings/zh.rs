@@ -144,7 +144,11 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
         ),
         "frame_generator" => (
             "帧生成器",
-            "插帧后端：NVIDIA DLSS (RTX 40/50 或解锁器)、AMD FSR (任意显卡 2x) 或 Intel XeSS (2x 至 4x，及实验性 6x，重启生效)。",
+            "插帧后端：NVIDIA DLSS (RTX 40/50 或解锁器)、AMD FSR (任意显卡 2x) 或 Intel XeSS (2x 至 4x，及实验性 6x)。切换后短暂停顿即可生效。",
+        ),
+        "hud_outside_generation" => (
+            "插帧不含 HUD",
+            "开启：只对游戏画面插帧，地图、图标和文字保持清晰、无拖影，并随游戏真实帧更新。关闭：HUD 一同插帧，移动更平滑，但可能模糊变形。XeSS 即时生效；FSR 与 DLSS 始终不含 HUD。",
         ),
         "reflex" => (
             "NVIDIA Reflex",
@@ -165,6 +169,10 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
         "texture_detail" => (
             "纹理细节",
             "控制游戏流式加载的纹理最高清晰度等级；较低选项可显著节省显存。",
+        ),
+        "anisotropic_filtering" => (
+            "各向异性过滤",
+            "让斜角观看的道路、地面和墙面保持清晰。游戏本身混用 2x 到 8x；16x 最清晰。更改后下次启动会更久。",
         ),
         "depth_of_field" => (
             "景深",

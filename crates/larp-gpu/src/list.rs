@@ -613,6 +613,62 @@ fn end_at_write(this: This, address: u64, what: Written, bytes: usize) {
     write(WRITE_ENDED);
 }
 
+/// A draw or dispatch (`compute`) comes next on list `this`. While lists are
+/// kept short (`crate::shortsends`) the host list ends before the one that
+/// would make it long and another goes on, as at a bottom-of-pipe write
+/// ([`end_at_write`]) without the write; both go to the queue in the title's
+/// submission, in order. The fills held for the close go on with it: the
+/// title may write what they read until it closes its list.
+#[inline(always)]
+fn work_next(this: This, compute: bool) {
+    if crate::shortsends::on() {
+        kept_short(thin::for_external(this), compute);
+    }
+}
+
+#[inline(never)]
+fn kept_short(this: This, compute: bool) {
+    if this.is_null() {
+        return;
+    }
+    // SAFETY: the title passes one of our lists; a list is recorded by one
+    // thread at a time and is not submitted while it records.
+    let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+    let Some(current) = list.host.as_ref() else {
+        return;
+    };
+    let kind = list.state.lock().unwrap_or_else(|e| e.into_inner()).next_kind(compute);
+    // (The queue of a compute list shows no pictures; a query's count goes on
+    // across lists, but not for free.)
+    if current.short.full(kind)
+        && !current.compute
+        && crate::host::late()
+        && !current.queries().open()
+        && let Some(fresh) = fresh_list(false)
+    {
+        list.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .flush_kept(current);
+        current.fills_go_on(&fresh);
+        current.close();
+        if let Some(done) = list.host.replace(fresh) {
+            let waits = std::mem::take(&mut list.gate);
+            list.earlier.push(Part { waits, host: done });
+        }
+        if let Some(host) = list.host.as_ref() {
+            list.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .replay(host);
+        }
+        crate::shortsends::cut();
+    }
+    if let Some(host) = list.host.as_ref() {
+        host.short.add(kind);
+    }
+}
+
 /// Whether title list `list` recorded a wait for a memory value: then a
 /// submission gives it to its queue part by part ([`detach_parts`]).
 fn waits_in(list: &List) -> bool {
@@ -2410,6 +2466,7 @@ mod state {
     ) {
         let _zone = larp_tracy::zone_fine!("list: draw");
         super::count_draw();
+        super::work_next(this, false);
         with_state(this, |list, s| {
             s.draw(list, vertices, instances, first, first_instance)
         });
@@ -2417,11 +2474,13 @@ mod state {
     pub(super) extern "system" fn dispatch(this: This, x: u32, y: u32, z: u32) {
         let _zone = larp_tracy::zone_fine!("list: dispatch");
         super::count_dispatch();
+        super::work_next(this, true);
         with_state(this, |list, s| s.dispatch(list, x, y, z, false));
     }
     /// `DispatchX`; `threads`: x, y and z count threads.
     pub(super) fn dispatch_x(this: This, x: u32, y: u32, z: u32, threads: bool) {
         super::count_dispatch();
+        super::work_next(this, true);
         with_state(this, |list, s| s.dispatch(list, x, y, z, threads));
     }
     /// `DispatchMesh(x, y, z)` (the PC method of List6); the title's mesh
@@ -2433,6 +2492,7 @@ mod state {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!(x, y, z, "mesh dispatches: one with y or z groups; only x is run (said once)"));
         }
+        super::work_next(this, false);
         with_state(this, |list, s| s.dispatch_mesh(list, x));
     }
     /// `DispatchMeshX(x, flags, indirect arguments, payload)`.
@@ -2452,6 +2512,7 @@ mod state {
             ONCE.call_once(|| tracing::warn!("mesh dispatches: an indirect one dropped (said once)"));
             return;
         }
+        super::work_next(this, false);
         with_state(this, |list, s| s.dispatch_mesh(list, x));
     }
     pub(super) extern "system" fn draw_indexed(
@@ -2464,6 +2525,7 @@ mod state {
     ) {
         let _zone = larp_tracy::zone_fine!("list: draw");
         super::count_draw();
+        super::work_next(this, false);
         with_state(this, |list, s| {
             s.draw_indexed(list, indices, instances, first, base, first_instance)
         });
@@ -2670,8 +2732,10 @@ extern "system" fn execute_indirect(
     if let (Some(kind), Some(address)) = (kind, address)
         && (count.is_null() || counter.is_some())
     {
+        work_next(this, kind == DISPATCH);
         with_state(this, |list, s| {
-            ran = s.execute_indirect(list, (kind, stride, max), address, counter);
+            let buffer = argument_buffer.map_or(address, |(p, _)| p as u64);
+            ran = s.execute_indirect(list, (kind, stride, max), (address, buffer), counter);
             if kind != DISPATCH {
                 s.queried(list, ran);
             }
@@ -2679,7 +2743,7 @@ extern "system" fn execute_indirect(
     } else if rejected_range {
         if let Some(kind) = kind {
             with_state(this, |list, s| {
-                ran = s.execute_indirect(list, (kind, stride, max), u64::MAX, None);
+                ran = s.execute_indirect(list, (kind, stride, max), (u64::MAX, u64::MAX), None);
                 if kind != DISPATCH {
                     s.queried(list, ran);
                 }
@@ -3185,3 +3249,5 @@ pub(crate) fn submitted_as(this: This) -> This {
 
 #[cfg(test)]
 mod wait_tests;
+#[cfg(test)]
+mod short_tests;

@@ -21,7 +21,7 @@
 //! gives the interface first (the layer reports no such mode).
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -358,9 +358,179 @@ pub(crate) fn record_to(
     true
 }
 
+/// The state [`alone`]'s picture rests in between lists, for who is given it.
+pub(crate) const ALONE_STATE: D3D12_RESOURCE_STATES = crate::dlssfg::XEFG_INPUT_STATE;
+
+/// [`alone`]'s picture. Its last holder's drop throws the cached render target views away, as a title texture's does:
+/// a texture made at its address later must not be drawn into through its view (`crate::host::invalidate_target_views`).
+pub(crate) struct Alone {
+    size: [u32; 2],
+    format: i32,
+    pub(crate) picture: ID3D12Resource,
+}
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        crate::host::invalidate_target_views();
+    }
+}
+
+/// The picture in use: one is enough, for the lists that write and read it run in order on one queue.
+static ALONE: Mutex<Option<Arc<Alone>>> = Mutex::new(None);
+
+/// The planes `over` a present's picture by themselves, in the title's order, on a transparent picture of the back
+/// buffer's `size` and `format`: what a frame generator is given as the interface alone, for it to lay over the
+/// pictures it generates (`crate::xefg::HudPlane`). Premultiplied, as the planes are. `more` records what else lies
+/// over the back buffer (the layer's own panels) into the same render target. Recorded into `list`; the picture is
+/// left in [`ALONE_STATE`], and the caller holds it until the list has run.
+///
+/// None where the interface cannot be told by itself: no planes, an HDR10 back buffer (two bits of alpha are too few
+/// for a translucent interface: the generator then tells it from the pictures, as without this), or nothing to draw
+/// it with.
+pub(crate) fn alone(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    over: &[(&ID3D12Resource, DXGI_FORMAT)],
+    size: [u32; 2],
+    format: DXGI_FORMAT,
+    more: impl FnOnce(&ID3D12Resource),
+) -> Option<Arc<Alone>> {
+    if over.is_empty() || !matches!(format, DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM) {
+        return None;
+    }
+    let alone = {
+        let mut kept = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        match &*kept {
+            Some(alone) if (alone.size, alone.format) == (size, format.0) => alone.clone(),
+            _ => {
+                let desc = D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                    Width: u64::from(size[0]),
+                    Height: size[1],
+                    DepthOrArraySize: 1,
+                    MipLevels: 1,
+                    Format: format,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                    ..Default::default()
+                };
+                let picture = crate::dlssfg::texture(&desc, ALONE_STATE)?;
+                let alone = Arc::new(Alone { size, format: format.0, picture });
+                *kept = Some(alone.clone());
+                alone
+            }
+        }
+    };
+    let picture = &alone.picture;
+    let drawing = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    // SAFETY: an open list of ours; the picture rests in ALONE_STATE between lists.
+    unsafe { list.ResourceBarrier(&[crate::host::transition(picture, ALONE_STATE, drawing)]) };
+    // The first covers the whole picture, in place of what the last frame left in it.
+    let drawn = over.iter().enumerate().all(|(i, (plane, viewed))| {
+        record(host, list, picture, size, format, plane, *viewed, i > 0)
+    });
+    if drawn {
+        more(picture);
+    }
+    // SAFETY: as above.
+    unsafe { list.ResourceBarrier(&[crate::host::transition(picture, drawing, ALONE_STATE)]) };
+    drawn.then_some(alone)
+}
+
+/// The picture of [`alone`] goes: nothing generates with it now. A list still in flight holds its own reference.
+pub(crate) fn forget_alone() {
+    ALONE.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
 #[cfg(test)]
 mod tests {
-    use super::fit_viewport;
+    use super::*;
+
+    /// A texture of one colour a render target can be cleared to, left readable by pixel shaders.
+    unsafe fn filled(host: &crate::host::Host, list: &ID3D12GraphicsCommandList, size: [u32; 2], colour: [f32; 4]) -> ID3D12Resource {
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(size[0]),
+            Height: size[1],
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            ..Default::default()
+        };
+        let target = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        let texture = crate::dlssfg::texture(&desc, target).unwrap();
+        // SAFETY: an open list and a live render target in that state.
+        unsafe {
+            list.ClearRenderTargetView(host.rtv(0, Some(&texture), None), &colour, None);
+            list.ResourceBarrier(&[crate::host::transition(&texture, target, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)]);
+        }
+        texture
+    }
+
+    /// The first pixel of what [`crate::capture::read_back`] copied.
+    unsafe fn first(buffer: &ID3D12Resource) -> [u8; 4] {
+        let mut at = std::ptr::null_mut();
+        // SAFETY: a readback buffer the card is done with.
+        unsafe {
+            buffer.Map(0, None, Some(&mut at)).unwrap();
+            at.cast::<[u8; 4]>().read()
+        }
+    }
+
+    /// The interface alone laid over the scene gives the back buffer the planes are drawn into, as Intel's guide asks
+    /// ("FinalColor.RGB = UIonly.RGB + (1 - UIonly.Alpha) * HUDlessColor.RGB"), and keeps nothing of the frame before.
+    #[test]
+    #[ignore = "requires a D3D12 device"]
+    fn the_interface_alone_over_the_scene_is_the_picture_shown() {
+        let host = crate::host::host().expect("a D3D12 device");
+        let (size, format) = ([64, 36], DXGI_FORMAT_R8G8B8A8_UNORM);
+        let list = host.new_list().unwrap();
+        let l = &list.list;
+        let (copy, read) = (D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        // SAFETY: an open list; every resource lives until the card is through.
+        unsafe {
+            // The title's plane is of 4K over a smaller picture: two planes of twice the size.
+            let map = filled(host, l, [128, 72], [0.1, 0.2, 0.3, 0.6]);
+            let icon = filled(host, l, [128, 72], [0.25, 0.0, 0.1, 0.25]);
+            let clear = filled(host, l, [128, 72], [0.0; 4]);
+            let back = filled(host, l, size, [0.8, 0.4, 0.2, 1.0]);
+            let mut read_of = |texture: &ID3D12Resource, state| {
+                l.ResourceBarrier(&[crate::host::transition(texture, state, copy)]);
+                let (buffer, _) = crate::capture::read_back(&host.device, l, texture).unwrap();
+                l.ResourceBarrier(&[crate::host::transition(texture, copy, state)]);
+                buffer
+            };
+            let over = [(&map, format), (&icon, format)];
+            let alone_of = |over: &[(&ID3D12Resource, DXGI_FORMAT)], format| alone(host, l, over, size, format, |_| {});
+            let own = alone_of(&over, format).expect("the interface alone");
+            let both = read_of(&own.picture, ALONE_STATE);
+            l.ResourceBarrier(&[crate::host::transition(&back, read, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
+            for (plane, viewed) in over {
+                assert!(record(host, l, &back, size, format, plane, viewed, true));
+            }
+            let shown = read_of(&back, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            let next = alone_of(&[(&clear, format)], format).expect("an empty interface");
+            assert!(Arc::ptr_eq(&own, &next), "one picture for every frame");
+            let empty = read_of(&next.picture, ALONE_STATE);
+            assert!(alone_of(&[], format).is_none());
+            assert!(alone_of(&over, DXGI_FORMAT_R10G10B10A2_UNORM).is_none());
+            list.note_gpu_work();
+            list.close();
+            host.execute(&[&list]);
+            crate::host::settle_for_fence();
+            host.device.GetDeviceRemovedReason().expect("the card is still there");
+            let (ui, shown) = (first(&both), first(&shown));
+            let scene = [0.8f32, 0.4, 0.2];
+            for i in 0..3 {
+                let laid = f32::from(ui[i]) + (1.0 - f32::from(ui[3]) / 255.0) * scene[i] * 255.0;
+                assert!((laid - f32::from(shown[i])).abs() <= 2.0, "{ui:?} over the scene is not {shown:?}");
+            }
+            assert!((f32::from(ui[3]) / 255.0 - (0.25 + 0.75 * 0.6)).abs() < 0.01, "{ui:?}");
+            assert_eq!(first(&empty), [0; 4], "nothing is left of the frame before");
+        }
+    }
 
     #[test]
     fn a_picture_of_the_back_buffers_shape_fills_it_and_others_are_barred() {

@@ -94,10 +94,12 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_HEAP_FLAGS, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESIDENCY_PRIORITY_HIGH, D3D12_RESOURCE_DESC,
     D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_DIMENSION_TEXTURE3D, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
     D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_HEAP_TIER_2, D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE,
-    D3D12_TILE_MAPPING_FLAG_NONE, D3D12_TILE_REGION_SIZE, D3D12_TILED_RESOURCE_COORDINATE,
+    D3D12_TILE_REGION_SIZE, D3D12_TILED_RESOURCE_COORDINATE,
     D3D12_TILED_RESOURCES_TIER_2, D3D12_TILED_RESOURCES_TIER_3, ID3D12Device1, ID3D12Heap, ID3D12Pageable, ID3D12Resource,
 };
 use windows::core::Interface;
+
+use crate::hostqueue::Tiles;
 
 const PAGE: usize = 64 << 10;
 
@@ -235,6 +237,26 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// [`replaced_due`] goes by without the lock.
 static OLDEST: AtomicU64 = AtomicU64::new(u64::MAX);
 static DUE: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// A layout found no memory for its heap while a replaced one still held its own ([`short`]).
+static SHORT: AtomicBool = AtomicBool::new(false);
+
+/// Whether the memory of a layout the title replaced is still held, or a replacement was not looked at yet: another
+/// one now would have three layouts in the card's memory at once.
+pub(crate) fn replaced_held() -> bool {
+    DUE.load(Relaxed) != u64::MAX || OLDEST.load(Relaxed) < crate::regions::pool_placements()
+}
+
+/// Whether the pool stands without its heap for want of memory that a replaced layout held then. Making the title's
+/// targets again once that is gone ([`replaced_held`]) mends it; until then many of them have no memory at all.
+pub(crate) fn short() -> bool {
+    SHORT.load(Relaxed)
+}
+
+/// The title makes its targets again: said anew if it comes to that again.
+pub(crate) fn made_anew() {
+    SHORT.store(false, Relaxed);
+}
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -469,6 +491,7 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
             }
             Err(Why::NoHeap) => {
                 COUNT[NO_HEAP].fetch_add(1, Relaxed);
+                SHORT.store(!s.replaced.is_empty(), Relaxed);
                 s.refused.push((range.0, range.1, placement));
                 return None;
             }
@@ -570,28 +593,19 @@ pub(crate) fn send(host: &crate::host::Host) {
     }
     host.tiles_send(false, |queue| {
         for m in &mappings {
-            let first = [D3D12_TILED_RESOURCE_COORDINATE::default()];
-            let size = [D3D12_TILE_REGION_SIZE { NumTiles: m.tiles, UseBox: false.into(), ..Default::default() }];
-            let starts: Vec<u32> = m.ranges.iter().map(|r| r.0).collect();
-            let counts: Vec<u32> = m.ranges.iter().map(|r| r.1).collect();
-            // SAFETY: our queue, a live reserved resource and heap; one
-            // region of every tile of the resource, from its first, in the
-            // resource's tile order; ranges as many as their arrays, inside
-            // the heap (laid out so).
-            unsafe {
-                queue.UpdateTileMappings(
-                    &m.resource,
-                    1,
-                    Some(first.as_ptr()),
-                    Some(size.as_ptr()),
-                    &m.heap,
-                    starts.len() as u32,
-                    None,
-                    Some(starts.as_ptr()),
-                    Some(counts.as_ptr()),
-                    D3D12_TILE_MAPPING_FLAG_NONE,
-                );
-            }
+            let tiles = Tiles {
+                resource: m.resource.clone(),
+                heap: Some(m.heap.clone()),
+                coords: vec![D3D12_TILED_RESOURCE_COORDINATE::default()],
+                sizes: vec![D3D12_TILE_REGION_SIZE { NumTiles: m.tiles, UseBox: false.into(), ..Default::default() }],
+                flags: None,
+                offsets: m.ranges.iter().map(|r| r.0).collect(),
+                counts: m.ranges.iter().map(|r| r.1).collect(),
+            };
+            // SAFETY: a live reserved resource and heap; one region of every
+            // tile of the resource, from its first, in the resource's tile
+            // order; ranges inside the heap (laid out so).
+            unsafe { queue.map_tiles(tiles) };
         }
     });
     // Signal `tiles_fence` on the graphics queue after all alias-pool tile

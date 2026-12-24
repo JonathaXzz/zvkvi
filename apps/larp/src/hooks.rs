@@ -49,6 +49,42 @@ pub fn fence_wait(blake3_hex: &str, base: usize) {
     }
 }
 
+/// Detours the title's spatial audio endpoint initializer
+/// (`larp_game::hooks::SpatialAudioInit`) to diagnose COM failures on the
+/// default endpoint and fall back to a working spatial render endpoint.
+/// Call before the title runs. Ported from larpcity/larp v1.3.0 (#3179).
+pub fn spatial_audio_init(blake3_hex: &str, base: usize) {
+    let Some(spec) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.spatial_audio_init.as_ref()) else {
+        tracing::debug!("hook: none for this build (spatial audio fallback)");
+        return;
+    };
+    // SAFETY: `spec` is looked up by this image's BLAKE3 hash and no title
+    // thread runs yet.
+    match unsafe { larp_hle::spatial_fallback::install(base, spec) } {
+        Ok(()) => tracing::info!(
+            "hook: spatial audio initializer at title+{:#x} hooked for COM diagnostics and endpoint fallback",
+            spec.init.rva
+        ),
+        Err(e) => tracing::warn!("hook: spatial audio initializer at title+{:#x} not hooked: {e}", spec.init.rva),
+    }
+}
+
+/// Releases the stream manager's lock even when the mixer has no output: the title returns
+/// with it held there, and whoever starts, stops or feeds a stream next waits for good.
+/// This leaves endpoint selection and the nonzero-output path unchanged.
+pub fn audio_mix_unlock(blake3_hex: &str, base: usize) {
+    let Some(p) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.audio_mix_unlock) else {
+        tracing::debug!("hook: none for this build (audio mix unlock)");
+        return;
+    };
+    // SAFETY: this build's branch; the loader checks its bytes before changing its
+    // displacement, and no title thread runs yet.
+    match unsafe { larp_loader::patch(base + p.rva, p.old, p.new) } {
+        Ok(()) => tracing::info!("hook: audio mix unlocks when it has no output (title+{:#x})", p.rva),
+        Err(e) => tracing::warn!("hook: audio mix unlock at title+{:#x} not patched: {e}", p.rva),
+    }
+}
+
 #[repr(C)]
 struct FenceDesc {
     context: usize,
@@ -2117,9 +2153,98 @@ pub fn gi_lighting_grid(blake3_hex: &str, base: usize) {
     }
 }
 
+/// The three ranges of a row, for the reflections of solid surfaces, of glass
+/// and of water: four floats each. Every frame the title takes the reciprocals
+/// of their lengths (second less first).
+const GI_RANGES: [(&str, usize); 3] = [("solid surfaces", 0x80), ("glass", 0x90), ("water", 0xa0)];
+
+/// Each of the three ranges, as the title ships them, by row.
+const GI_RANGE_MEDIUM: [f32; 4] = [0.75, 1.0, 0.75, 0.75];
+const GI_RANGE_ULTRA: [f32; 4] = [1.0; 4];
+
+fn gi_range_bytes(range: [f32; 4]) -> [u8; 16] {
+    let mut bytes = [0; 16];
+    for (to, value) in bytes.chunks_exact_mut(4).zip(range) {
+        to.copy_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+/// From VODKA (#533, aqu1nex), after Nerr/larp-nerr f73e22b and sov87's
+/// larp-rt-ultra: gives global illumination ultra medium's ranges of the
+/// ray-traced reflections, in the image at `base`, if it is the build the
+/// table is known for. Ultra's own, which no console uses, begin where they
+/// end: the title divides by their length, zero. Its resolution and ray counts
+/// stay. `LARP_GI_ULTRA_RANGES=0` leaves them as shipped. Call before the
+/// title runs.
+pub fn gi_ultra_ranges(blake3_hex: &str, base: usize) {
+    if blake3_hex != GI_QUALITY_BUILD {
+        return;
+    }
+    if std::env::var("LARP_GI_ULTRA_RANGES").is_ok_and(|v| matches!(v.trim(), "0" | "off")) {
+        tracing::info!("hook: the title's own reflection ranges of global illumination ultra (LARP_GI_ULTRA_RANGES=0)");
+        return;
+    }
+    const ULTRA: usize = 3;
+    for (what, range) in GI_RANGES {
+        let at = GI_QUALITY_TABLE + ULTRA * GI_QUALITY_ROW + range;
+        // SAFETY: as in `gi_lighting_grid`.
+        match unsafe { larp_loader::patch(base + at, &gi_range_bytes(GI_RANGE_ULTRA), &gi_range_bytes(GI_RANGE_MEDIUM)) } {
+            Ok(()) => tracing::debug!("hook: global illumination ultra: medium's range for the reflections of {what}"),
+            Err(e) => tracing::warn!("hook: global illumination ultra: reflection range at title+{at:#x} not patched: {e}"),
+        }
+    }
+}
+
+/// Where a row says the resolution of the water's reflections, as a shift
+/// down from the screen's (1: half; ultra's own: 0). The two words before it
+/// are the shifts of solid surfaces and of glass.
+const GI_WATER_SHIFT: usize = 0x28;
+
+/// ZvkVI: with `LARP_WATER_FULL_RES=1`, the reflections of water are traced at
+/// the screen's resolution at every quality of global illumination, in the
+/// image at `base`, if it is the build the table is known for. As shipped only
+/// ultra's row does so, with the reflections of everything else. The title
+/// keeps the three apart: it makes their textures from these three words
+/// (title+0x1eea9e0), asks which record to dispatch for the kind it is on
+/// (title+0x55beff0), and of its 73 programs that read the sizes each reads
+/// its own kind's, or that of the kind it is told. The water's temporal
+/// resolve, the one pass that does not ask, is put right as it runs
+/// (`larp_gpu`'s `draw/water.rs`). Off unless told. Call before the title runs.
+pub fn water_full_resolution(blake3_hex: &str, base: usize) {
+    if blake3_hex != GI_QUALITY_BUILD
+        || !std::env::var("LARP_WATER_FULL_RES").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"))
+    {
+        return;
+    }
+    for (row, (quality, _)) in GI_GRIDS.into_iter().enumerate() {
+        let at = GI_QUALITY_TABLE + row * GI_QUALITY_ROW + GI_WATER_SHIFT;
+        // SAFETY: as in `gi_lighting_grid`.
+        match unsafe { larp_loader::patch(base + at, &1u32.to_le_bytes(), &0u32.to_le_bytes()) } {
+            Ok(()) => tracing::info!("hook: global illumination {quality}: the reflections of water at full resolution"),
+            Err(e) => tracing::warn!("hook: global illumination {quality}: water's resolution at title+{at:#x} not patched: {e}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod gi_grid_tests {
     use super::*;
+
+    #[test]
+    fn ultras_ranges_are_empty_as_shipped_and_mediums_are_not() {
+        let length = |r: [f32; 4]| r[1] - r[0];
+        assert_eq!(length(GI_RANGE_ULTRA), 0.0);
+        assert_eq!(length(GI_RANGE_MEDIUM).recip(), 4.0);
+        assert_eq!(gi_range_bytes(GI_RANGE_MEDIUM)[..8], [0, 0, 0x40, 0x3f, 0, 0, 0x80, 0x3f]);
+        // The three lie side by side, and none reaches the next row or the
+        // words the other two hooks write.
+        for ((_, at), next) in GI_RANGES.into_iter().zip([0x90, 0xa0, 0xb0]) {
+            assert_eq!(at + 16, next);
+            assert!(at > GI_WATER_SHIFT + 4 && next <= GI_QUALITY_ROW);
+        }
+        assert!(GI_WATER_SHIFT >= gi_grid_bytes(GI_GRID_ULTRA).len());
+    }
 
     #[test]
     fn only_the_first_two_words_of_the_rows_below_ultra_change() {

@@ -71,9 +71,10 @@ function autoStreamMiB(bytes: number, budget: number, nvidiaWine: boolean, x: bo
   const physical = bytes / 2 ** 20 || budget
   const available = Math.min(physical, budget)
   if (available <= 0 || (!nvidiaWine && physical >= m.split)) return x ? m.stream_x : m.stream_s
-  const divisor = nvidiaWine ? m.stream_wine_divisor : m.stream_divisor
-  const cap = nvidiaWine ? m.stream_wine_cap_mib : m.stream_cap_mib
-  return Math.min(Math.floor(available * 16 / divisor) / 16, cap)
+  const aligned = (mib: number) => Math.floor(mib * 16) / 16
+  if (nvidiaWine) return Math.min(aligned(available / m.stream_wine_divisor), m.stream_wine_cap_mib)
+  const least = Math.min(physical / 4, m.stream_floor_mib)
+  return aligned(Math.min(Math.max(available / m.stream_divisor, least), physical / m.stream_divisor))
 }
 
 function measure(hw: Hardware | undefined, launch: LaunchOptions, values: Values, linux: boolean, observedBudget: number): ConfigFit {

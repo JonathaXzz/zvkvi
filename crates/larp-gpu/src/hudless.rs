@@ -14,14 +14,15 @@
 //! instance). One copy a list ([`crate::host::HostList::hudless`]); a
 //! list that recorded one has it taken at its submission
 //! ([`submitted`], from `crate::host`), and the present of its target
-//! ([`presented`], from `crate::dlssfg`) takes the first copy submitted
-//! for it since the target's last present.
+//! ([`presented`], from `crate::dlssfg`, and from `crate::host` where Intel's
+//! swap chain generates) takes the first copy submitted for it since the
+//! target's last present.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST,
+    D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATES,
     ID3D12Resource,
 };
 use windows::core::Interface;
@@ -55,8 +56,12 @@ pub(crate) fn wanted() -> bool {
             tracing::info!("hudless: LARP_FG_HUDLESS=0, interface capture off");
         }
     }
-    !OFF.load(Ordering::Relaxed) && crate::dlssfg::generated_each() != 0
+    // Intel's swap chain generates outside the layer's own count (`crate::xefg`).
+    !OFF.load(Ordering::Relaxed) && (crate::dlssfg::generated_each() != 0 || crate::xefg::presents())
 }
+
+/// The state the copies rest in between lists, for who is given one.
+pub(crate) const COPY_STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_COPY_DEST;
 
 /// The host textures of the last presents (their addresses): the textures
 /// the title presents (it has two, in turn).

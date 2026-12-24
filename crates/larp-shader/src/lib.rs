@@ -13,6 +13,9 @@ pub mod emit;
 pub mod gfx10;
 pub mod io;
 pub mod ir;
+//~ by program
+pub mod marked;
+//~ end
 pub mod native;
 pub mod resource;
 pub mod spill;
@@ -92,6 +95,7 @@ keyed_sources![
     "emit/bitcode/opt.rs",
     "emit/bitcode/opt/amd_branches.rs",
     "emit/bitcode/opt/guarded.rs",
+    "emit/bitcode/opt/legacy_guards.rs",
     "emit/bitcode/pairs.rs",
     "emit/bitcode/tails.rs",
     "emit/by_hash.rs",
@@ -167,6 +171,7 @@ pub const SWITCHES: &[&str] = &[
     "LARP_INTERP_HIGH_HALF",
     "LARP_JOINED_TABLES",
     "LARP_JOIN_EDGES",
+    "LARP_LEGACY_GUARDS",
     "LARP_LIGHTING_GATES",
     "LARP_LOCAL_INPUTS",
     "LARP_LOCAL_LANE_READS",
@@ -273,6 +278,9 @@ mod key_tests {
             .into_iter()
             .map(|(rel, _)| rel)
             .filter(|f| !keyed_otherwise(f) && !crate::SOURCE_PATHS.contains(&f.as_str()))
+            //~ by program
+            .filter(|f| !crate::marked::FILES.iter().any(|(path, _)| path == f))
+            //~ end
             .collect();
         assert!(
             missing.is_empty(),
@@ -295,6 +303,10 @@ mod key_tests {
         "LARP_AUDIT_OUT",
         "LARP_D3D12_DEBUG",
         "LARP_DXIL",
+        //~ by program
+        // Keyed by the programs it changes (`marked::code_for`).
+        "LARP_PLACE_VALUES",
+        //~ end
         "LARP_TEST_HEATHAZE_DIR",
         "LARP_WARP",
     ];

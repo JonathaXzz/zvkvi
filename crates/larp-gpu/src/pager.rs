@@ -91,7 +91,7 @@
 //! loudly ([`breach`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::{self, Relaxed}};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::{self, Relaxed}};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -543,6 +543,37 @@ fn keep_pages() -> u32 {
     })
 }
 
+/// Free memory of the PC under which returned pages go back to the system past [`KEEP_SHORT`]: with less than this,
+/// what is kept for later pushes something in use out to the page file. Under twice that, past twice as many.
+const SHORT_RAM: u64 = 1 << 30;
+const KEEP_SHORT: u32 = ((64u64 << 20) / PAGE as u64) as u32;
+
+/// What of `full` ([`keep_pages`]) stays committed with `free` bytes of memory left on the PC.
+fn keep_for(full: u32, free: Option<u64>) -> u32 {
+    match free {
+        Some(free) if free < SHORT_RAM => full.min(KEEP_SHORT),
+        Some(free) if free < 2 * SHORT_RAM => full.min(2 * KEEP_SHORT),
+        _ => full,
+    }
+}
+
+/// [`keep_for`] now; the PC's free memory is asked for once in half a second.
+fn keep_now() -> u32 {
+    static ASKED_MS: AtomicU64 = AtomicU64::new(0);
+    static NOW: AtomicU32 = AtomicU32::new(u32::MAX);
+    let full = keep_pages();
+    if full <= KEEP_SHORT {
+        return full;
+    }
+    let (now, asked) = (crate::host::now_ms(), ASKED_MS.load(Relaxed));
+    if (now >= asked + 500 || NOW.load(Relaxed) == u32::MAX)
+        && ASKED_MS.compare_exchange(asked, now, Relaxed, Relaxed).is_ok()
+    {
+        NOW.store(keep_for(full, crate::host::available_physical_ram()), Relaxed);
+    }
+    NOW.load(Relaxed).min(full)
+}
+
 /// Settles resting blocks in place, keeping the vector's allocation for later waits.
 fn settle_resting(
     resting: &mut Vec<(u32, usize, u32)>,
@@ -591,7 +622,7 @@ impl State {
         page: u32,
         pages: u32,
     ) {
-        let limit = keep_pages();
+        let limit = keep_now();
         if limit > 0 && *kept + pages <= limit {
             for p in page..page + pages {
                 let (w, b) = ((p / 64) as usize, p % 64);
@@ -1772,6 +1803,17 @@ pub(crate) fn line(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn less_is_kept_while_the_pc_is_short_of_memory() {
+        assert_eq!(keep_for(4096, Some(2 * SHORT_RAM)), 4096);
+        assert_eq!(keep_for(4096, Some(2 * SHORT_RAM - 1)), 2 * KEEP_SHORT);
+        assert_eq!(keep_for(4096, Some(SHORT_RAM)), 2 * KEEP_SHORT);
+        assert_eq!(keep_for(4096, Some(SHORT_RAM - 1)), KEEP_SHORT);
+        assert_eq!(keep_for(4096, None), 4096);
+        assert_eq!(keep_for(KEEP_SHORT / 2, Some(0)), KEEP_SHORT / 2);
+        assert_eq!(keep_for(0, Some(0)), 0);
+    }
 
     fn with_map_pool(budget: u64, pages: u32, test: impl FnOnce(&Locked, &mut State)) {
         use windows_sys::Win32::System::Memory::{

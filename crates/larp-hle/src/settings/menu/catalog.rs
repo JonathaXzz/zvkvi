@@ -68,9 +68,9 @@ const GRAPHICS: &[Keys] = &[
         "upscaler", "upscaler_mode", "fsr_version", "upscaler_sharpening", "upscaler_sharpener", "ray_reconstruction",
     ]),
     keys("Smoothness and response", &[
-        "frame_generation", "frame_generator", "reflex", "anti_lag", "frame_warp", "frame_warp_reach",
+        "frame_generation", "frame_generator", "hud_outside_generation", "reflex", "anti_lag", "frame_warp", "frame_warp_reach",
     ]),
-    keys("Detail", &["texture_detail", "draw_scale", "crowd_density", "traffic_density"]),
+    keys("Detail", &["texture_detail", "anisotropic_filtering", "draw_scale", "crowd_density", "traffic_density"]),
     keys("Effects", &[
         "motion_blur", "depth_of_field", "vignette", "aim_vignette", "dark_edges", "heat_haze", "rain_fix",
     ]),
@@ -402,6 +402,7 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
             ("panel_position", "bottom-left") => "左下".into(),
             ("panel_position", "bottom-right") => "右下".into(),
             ("upscaler", "off") => "关 (游戏自带 TAAU)".into(),
+            ("anisotropic_filtering", "game") => "游戏默认".into(),
             ("texture_detail", "1 level down") => "一半".into(),
             ("texture_detail", "2 levels down") => "四分之一".into(),
             (_, "always") => "始终".into(),
@@ -420,6 +421,7 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
         ("panel_position", "bottom-right") => "Bottom right",
         ("upscaler", "off") => "TAAU",
         ("upscaler_sharpening", "1") => "1.0",
+        ("anisotropic_filtering", "game") => "Game default",
         ("texture_detail", "1 level down") => "Half",
         ("texture_detail", "2 levels down") => "Quarter",
         ("decoration_resolution_shift" | "lens_flares_screen_res_div_exponent", shift) => match shift {
@@ -521,7 +523,7 @@ pub(super) fn relevant(key: &str, value: &dyn Fn(&str) -> f64) -> bool {
         "fsr_version" => value("upscaler") == 2.0,
         "upscaler_sharpener" => value("upscaler") > 0.0 && value("upscaler_sharpening") > 0.0,
         "scaling_mode" => value("upscaler") == 0.0,
-        "frame_generator" => value("frame_generation") > 0.0,
+        "frame_generator" | "hud_outside_generation" => value("frame_generation") > 0.0,
         "neural_rendering_scale" | "neural_reuse" | "neural_style" | "neural_intensity" | "neural_local_structure"
         | "neural_local_tone" | "neural_skin_structure" | "neural_auto_mask" => value("neural_rendering") > 0.0,
         "motion_blur_limit" | "motion_blur_scale" => value("motion_blur") > 0.0,

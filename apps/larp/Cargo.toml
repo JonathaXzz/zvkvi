@@ -1,7 +1,7 @@
 [package]
 name = "larp"
 description = "Command-line front end: inspect, census, convert, run."
-version = "1.0.8" # ZvkVI 1.0.8 (the other crates keep the workspace version)
+version = "1.1.3" # ZvkVI 1.1.3 (the other crates keep the workspace version)
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

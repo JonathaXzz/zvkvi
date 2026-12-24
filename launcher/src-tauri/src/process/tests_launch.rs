@@ -568,6 +568,15 @@ fn the_fine_gi_grid_is_on_in_old_configs_and_only_off_reaches_the_engine() {
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         assert_eq!(child_env(&child, "LARP_GI_FINE_GRID"), sent.map(std::ffi::OsStr::new), "{on}");
     }
+    // Water's reflections are the other way round: off in old configs, and only on is sent.
+    assert!(!old.launch.water_full_res);
+    let on: Config = serde_json::from_str(r#"{"launch":{"waterFullRes":true}}"#).unwrap();
+    assert!(on.launch.water_full_res);
+    for (on, sent) in [(true, Some("1")), (false, None)] {
+        config.launch.water_full_res = on;
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        assert_eq!(child_env(&child, "LARP_WATER_FULL_RES"), sent.map(std::ffi::OsStr::new), "{on}");
+    }
 }
 
 #[test]

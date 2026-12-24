@@ -120,6 +120,7 @@ As DLLs da Microsoft, AMD, Intel, SDL e do modo Vulkan não ficam no código, s�
 - **[vodka-rdna](https://github.com/VGLALALA/vodka-rdna)**, de VGLALALA: a base deste port. O README original está em [docs/README-vodka-rdna.md](docs/README-vodka-rdna.md).
 - **[VODKA](https://github.com/skuza-oss/vodka)**, de skuza, e o **larp**, de onde tudo isso vem.
 - **PengVIn**: correções no código do jogo.
+- **Victory Bogdy** (GPL-3.0): a estrutura de ray tracing vazia com um triângulo distante, que evita travamento em RDNA 2.
 - **[larp-more-better](https://github.com/larp-more-better/larp-more-better)**: memória e estabilidade.
 - **larp-weather-fix**, de sov87: a correção do clima.
 - Runtimes: AMD FidelityFX, Intel XeSS, Microsoft DirectX 12 Agility SDK, SDL3, vkd3d-proton e DXVK, cada um com a própria licença.

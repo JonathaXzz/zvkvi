@@ -133,7 +133,7 @@ pub(crate) fn sleep_most_of(wait: Duration) {
 }
 
 /// Hybrid sleep + spin tail wait; returns immediately when `wait` is zero.
-fn sleep_then_spin(wait: Duration) {
+pub(crate) fn sleep_then_spin(wait: Duration) {
     if wait.is_zero() {
         return;
     }

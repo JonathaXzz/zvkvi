@@ -439,6 +439,19 @@ pub(crate) fn forget(resource: usize) {
     release(Block { buffer: k.buffer.clone(), data: k.data, size: k.size });
 }
 
+/// Whether a submission that writes `writes` takes a copy ([`written`]), without taking it: for
+/// send-as-prepared (from VODKA v0.9.0-rc.4, adapted there from CUWF, vodka #1048). Registration
+/// publishes the buffer and any first copy together under KEPT; a later one is still picked up by
+/// [`written`], which alone drains the copies owed.
+pub(crate) fn will_copy(writes: &[usize]) -> bool {
+    let kepts = kept();
+    copies_written(writes, &kepts.by_resource, !kepts.first.is_empty())
+}
+
+fn copies_written<T>(writes: &[usize], buffered: &HashMap<usize, T>, owed: bool) -> bool {
+    owed || (!buffered.is_empty() && writes.iter().any(|resource| buffered.contains_key(resource)))
+}
+
 /// The buffers to copy behind a submission of `runs`: of each texture the
 /// runs' lists moved into a write state, and each asked for since the last
 /// submission with a host copy already made.
@@ -795,6 +808,18 @@ pub(super) fn report(frames: f64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn readback_includes_owed_copies_and_only_buffered_writes() {
+        let buffered = std::collections::HashMap::from([(7, ())]);
+        // A first copy or a retry is due even with no writes in this call.
+        assert!(super::copies_written(&[], &buffered, true));
+        assert!(super::copies_written(&[2, 3], &buffered, true));
+        assert!(super::copies_written(&[2, 7], &buffered, false));
+        assert!(!super::copies_written(&[2, 3], &buffered, false));
+        assert!(!super::copies_written(&[], &buffered, false));
+        assert!(!super::copies_written(&[7], &std::collections::HashMap::<usize, ()>::new(), false));
+    }
+
     #[test]
     fn linear_layout_pitches_adjusts_padded_item_blocks() {
         assert_eq!(super::linear_layout_pitches(3456, 536, 3584, 536), Some((3584, 3584 * 536)));

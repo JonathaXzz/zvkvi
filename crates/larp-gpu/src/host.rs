@@ -22,6 +22,7 @@ use windows::core::{Interface, PCWSTR, w};
 
 use crate::askwhy::{Ask, Who};
 use crate::hostmem::Pool;
+use crate::hostqueue::HostQueue;
 
 mod cardwait;
 pub(crate) mod mip_early;
@@ -217,8 +218,10 @@ thread_local! {
 
 pub(crate) struct Host {
     pub(crate) device: ID3D12Device,
-    /// The host queues, by `crate::queues::GRAPHICS` and `COMPUTE`.
-    queues: [ID3D12CommandQueue; 2],
+    /// The host queues, by `crate::queues::GRAPHICS` and `COMPUTE`. The
+    /// first keeps what it is given while a present is being made by a
+    /// thread of ours (`crate::presentahead`).
+    queues: [HostQueue; 2],
     /// Each queue's fence, signalled behind what goes to it.
     fences: [ID3D12Fence; 2],
     /// The last value signalled on each queue's fence, behind the
@@ -243,7 +246,7 @@ pub(crate) struct Host {
     /// The copy queue: copies from upload memory into buffers in the
     /// card's memory, run beside the host queues ([`Host::copy_send`]); its
     /// fence, signalled behind each send.
-    copy_queue: ID3D12CommandQueue,
+    copy_queue: HostQueue,
     copy_fence: ID3D12Fence,
     /// The last value signalled on `copy_fence` (sent under the submission
     /// lock).
@@ -1185,14 +1188,15 @@ static COPY_BACK: [std::sync::atomic::AtomicU64; 2] =
 /// are done with the card standing); how long that thread stood waiting for
 /// the card; how long both host queues had something of ours to run with
 /// neither standing at a wait for the other (the card could run both); and
-/// per queue how long it stood at a wait for the other ([`card_clock_held`]).
+/// per queue how long it stood at a wait for the other, then per queue how
+/// long at a wait for the copy queue ([`card_clock_held`]).
 ///
 /// Every send of lists to a queue is followed by a signal on a fence of the
 /// clock's own for that queue ([`Host::card_sent`]). A thread of the clock
 /// per queue waits for the newest signal on it and notes the moment the
 /// card reached it with nothing newer sent; the next send to that queue
 /// ends that queue's idle stretch.
-static CARD_CLOCK_US: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+static CARD_CLOCK_US: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
 
 /// Of the thread that holds the submission lock: the microseconds it has
 /// worked so far (preparing, copying back; not its waits for the card), and
@@ -1230,11 +1234,23 @@ struct CardClock {
     /// The host's own fence per host queue ([`Host::fences`]), which a
     /// queue's wait for the other names.
     host: [ID3D12Fence; 2],
+    /// The copy queue's fence ([`Host::copy_fence`]), which a queue's wait
+    /// for the copies names.
+    copies: ID3D12Fence,
     state: Mutex<ClockState>,
     /// Per queue: a signal was sent.
     sent: [std::sync::Condvar; 2],
-    /// Per queue: a wait for the other queue was put on it.
+    /// Per queue: a wait for the other queue or for the copy queue was put
+    /// on it.
     waits: [std::sync::Condvar; 2],
+}
+
+/// What a host queue waits for, for the clock: the value of the other
+/// queue's host fence, or of the copy queue's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Behind {
+    Other(u64),
+    Copies(u64),
 }
 
 /// [`CardClock`]'s state.
@@ -1246,16 +1262,15 @@ struct ClockState {
     idle: [Option<std::time::Instant>; 2],
     /// While both are idle: since when, and what [`worked`] said then.
     none: Option<(std::time::Instant, u64)>,
-    /// Per queue, the waits for the other queue put on it and not yet
-    /// watched, oldest first: the signals sent on its fence before the
-    /// wait, and the value of the other queue's host fence it waits for.
-    waits: [std::collections::VecDeque<(u64, u64)>; 2],
-    /// Per queue, while it stands at a wait for the other queue (what was
-    /// sent to it before the wait has run, the other has not reached the
-    /// wait's value): since when.
+    /// Per queue, the waits put on it and not yet watched, oldest first:
+    /// the signals sent on its fence before the wait, and what it waits
+    /// for.
+    waits: [std::collections::VecDeque<(u64, Behind)>; 2],
+    /// Per queue, while it stands at a wait (what was sent to it before the
+    /// wait has run, what it waits for has not come): since when.
     held: [Option<std::time::Instant>; 2],
     /// While both have something sent and not run and neither stands at a
-    /// wait for the other: since when.
+    /// wait: since when.
     both: Option<std::time::Instant>,
 }
 
@@ -1270,10 +1285,10 @@ fn clock_both(state: &mut ClockState) {
     }
 }
 
-/// The clock's second thread for host queue `queue`: for each wait for the
-/// other queue put on it, in order, notes from when the queue stands at
-/// the wait (what was sent before it has run) until the other queue has
-/// reached the wait's value.
+/// The clock's second thread for host queue `queue`: for each wait put on
+/// it, in order, notes from when the queue stands at the wait (what was sent
+/// before it has run) until the queue it waits for has reached the wait's
+/// value.
 fn card_clock_held(clock: &'static CardClock, queue: usize) {
     // SAFETY: a plain event of our own.
     let Ok(event) = (unsafe { CreateEventW(None, false, false, None) }) else {
@@ -1289,7 +1304,7 @@ fn card_clock_held(clock: &'static CardClock, queue: usize) {
     };
     let other = crate::queues::other(queue);
     loop {
-        let (before, value) = {
+        let (before, behind) = {
             let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
             let _noted = crate::stall::doing(crate::stall::Doing::Idle, 0);
             loop {
@@ -1299,9 +1314,18 @@ fn card_clock_held(clock: &'static CardClock, queue: usize) {
                 state = clock.waits[queue].wait(state).unwrap_or_else(|e| e.into_inner());
             }
         };
+        let (fence, value, place) = match behind {
+            Behind::Other(value) => (&clock.host[other], value, 4 + queue),
+            Behind::Copies(value) => (&clock.copies, value, 6 + queue),
+        };
+        // (Most copies are through long before the queue comes to its wait.)
+        // SAFETY: a plain query.
+        if unsafe { fence.GetCompletedValue() } >= value {
+            continue;
+        }
         reached(&clock.fences[queue], before);
         // SAFETY: a plain query.
-        if unsafe { clock.host[other].GetCompletedValue() } >= value {
+        if unsafe { fence.GetCompletedValue() } >= value {
             continue;
         }
         {
@@ -1309,10 +1333,14 @@ fn card_clock_held(clock: &'static CardClock, queue: usize) {
             state.held[queue] = Some(std::time::Instant::now());
             clock_both(&mut state);
         }
-        reached(&clock.host[other], value);
+        reached(fence, value);
         let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(since) = state.held[queue].take() {
-            CARD_CLOCK_US[4 + queue].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+            let us = since.elapsed().as_micros() as u64;
+            CARD_CLOCK_US[place].fetch_add(us, Ordering::Relaxed);
+            if place == 6 + crate::queues::GRAPHICS {
+                note_hitch_us(HITCH_BEHIND_COPIES, us);
+            }
         }
         clock_both(&mut state);
     }
@@ -1440,15 +1468,16 @@ fn presents_ahead_line() {
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
 /// frame's time. Returns the card's busy share by this count, in percent.
 fn card_clock_line(frames: f64, ms: f64) -> f64 {
-    let [idle, behind, stood, both, graphics, compute] =
+    let [idle, behind, stood, both, graphics, compute, graphics_copies, compute_copies] =
         CARD_CLOCK_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
     let busy = if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 };
     tracing::info!(
         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
          {behind:.1} ms of that while the submitting thread was working (the card idle behind us), the rest while the title \
          had not submitted; the submitting thread stood waiting for the card {stood:.1} ms; both host queues had \
-         something of ours to run, neither standing at a wait for the other, {both:.1} ms; standing at a wait for \
-         the other queue: the graphics queue {graphics:.1} ms, the compute queue {compute:.1} ms",
+         something of ours to run, neither standing at a wait, {both:.1} ms; standing at a wait for \
+         the other queue: the graphics queue {graphics:.1} ms, the compute queue {compute:.1} ms; for the copy queue: \
+         the graphics queue {graphics_copies:.1} ms, the compute queue {compute_copies:.1} ms",
         busy
     );
     busy
@@ -1658,7 +1687,111 @@ pub(crate) const HITCH_PSO_WAIT: usize = 9;
 pub(crate) const HITCH_TEX_MAKE: usize = 10;
 /// Host textures placed in heaps this frame (a count, not microseconds).
 pub(crate) const HITCH_TEX_COUNT: usize = 11;
-static HITCH_US: [std::sync::atomic::AtomicU64; 12] = [const { std::sync::atomic::AtomicU64::new(0) }; 12];
+/// Microseconds the graphics queue stood at a wait for the copy queue, by
+/// the card's clock ([`card_clock_held`]).
+pub(crate) const HITCH_BEHIND_COPIES: usize = 12;
+/// Tile mapping calls of reserved buffers (`crate::sparse`; a count).
+pub(crate) const HITCH_TILE_CALLS: usize = 13;
+/// Microseconds spent making heaps of `crate::heaps` where a caller waits.
+pub(crate) const HITCH_HEAP_MAKE: usize = 14;
+/// Bottom-level ray-tracing structures recorded (`crate::rt`; counts): the
+/// title's prebuilt ones, of them those over one that stood, the ones it
+/// builds, and its updates.
+pub(crate) const HITCH_RT_REHYDRATES: usize = 15;
+pub(crate) const HITCH_RT_OVER: usize = 16;
+pub(crate) const HITCH_RT_BUILDS: usize = 17;
+pub(crate) const HITCH_RT_UPDATES: usize = 18;
+/// The triangles in the prebuilt ones and in the built ones.
+pub(crate) const HITCH_RT_REHYDRATE_TRIANGLES: usize = 19;
+pub(crate) const HITCH_RT_BUILD_TRIANGLES: usize = 20;
+/// Microseconds in a present call of our own thread's (`crate::presentahead`; [`HITCH_PRESENT`] is then the title's
+/// thread waiting for it).
+pub(crate) const HITCH_CALL: usize = 21;
+/// Microseconds the card had nothing of ours to run ([`CARD_CLOCK_US`]).
+const HITCH_CARD_IDLE: usize = 22;
+/// Microseconds the thread that lands flights waited for a fetch of its own ([`Host::relay_card_back`]).
+const HITCH_RELAY_FETCH: usize = 23;
+/// Microseconds of the title's tick, of its sleep behind it, and of our delay before it (`crate::ticklate`).
+pub(crate) const HITCH_TICK: usize = 24;
+pub(crate) const HITCH_TICK_SPARE: usize = 25;
+pub(crate) const HITCH_TICK_LATE: usize = 26;
+/// Microseconds the ray-tracing structures' recording took (`crate::rt`): their descriptions read, the copies of
+/// their geometry brought up to date, and the builds put on the list.
+pub(crate) const HITCH_RT_JOBS: usize = 27;
+pub(crate) const HITCH_RT_COPIES: usize = 28;
+pub(crate) const HITCH_RT_RECORD: usize = 29;
+/// Microseconds of [`HITCH_PREP`] by stage (`crate::submitzones`), the waits inside one with it, and those the
+/// submitting thread itself ran (`crate::hitchsys`).
+pub(crate) const HITCH_PREP_ASK: usize = 30;
+pub(crate) const HITCH_PREP_REFRESH: usize = 31;
+pub(crate) const HITCH_PREP_PRELUDES: usize = 32;
+pub(crate) const HITCH_PREP_FLUSH: usize = 33;
+pub(crate) const HITCH_PREP_SNAPSHOTS: usize = 34;
+pub(crate) const HITCH_PREP_PIECES: usize = 35;
+pub(crate) const HITCH_PREP_TEXTURES: usize = 36;
+pub(crate) const HITCH_PREP_SMALL: usize = 37;
+pub(crate) const HITCH_PREP_CARD: usize = 38;
+pub(crate) const HITCH_PREP_CPU: usize = 39;
+/// Microseconds of [`HITCH_GPU_WAIT`] by why the flights were settled: from here on, by the `WHY_` places.
+const HITCH_SETTLED: usize = 40;
+const HITCH_PLACES: usize = HITCH_SETTLED + WHY_FENCE + 1;
+/// The places that are times, as the line of a late frame calls them for the frames before it.
+const HITCH_TIMES: [(usize, &str); 38] = [
+    (HITCH_CALL, "call"),
+    (HITCH_PRESENT, "present"),
+    (HITCH_PREP, "prep"),
+    (HITCH_PREP_CPU, "(ran)"),
+    (HITCH_PREP_ASK, "(ask)"),
+    (HITCH_PREP_REFRESH, "(refresh)"),
+    (HITCH_PREP_PRELUDES, "(preludes)"),
+    (HITCH_PREP_FLUSH, "(flush)"),
+    (HITCH_PREP_SNAPSHOTS, "(snapshots)"),
+    (HITCH_PREP_PIECES, "(pieces)"),
+    (HITCH_PREP_TEXTURES, "(textures)"),
+    (HITCH_PREP_SMALL, "(small)"),
+    (HITCH_PREP_CARD, "(card)"),
+    (HITCH_PRE_PREP, "pre_prep"),
+    (HITCH_GPU_WAIT, "gpu_wait"),
+    (HITCH_SETTLED + WHY_SYNC, "(sync)"),
+    (HITCH_SETTLED + WHY_VALUE, "(value)"),
+    (HITCH_SETTLED + WHY_STALE, "(stale)"),
+    (HITCH_SETTLED + WHY_READ, "(read)"),
+    (HITCH_SETTLED + WHY_RUN, "(step)"),
+    (HITCH_SETTLED + WHY_MOST, "(lists)"),
+    (HITCH_SETTLED + WHY_FENCE, "(fence)"),
+    (HITCH_THIN_WAIT, "thin"),
+    (HITCH_RT_JOBS, "rt_jobs"),
+    (HITCH_RT_COPIES, "rt_copies"),
+    (HITCH_RT_RECORD, "rt_record"),
+    (HITCH_FRAME_WAIT, "frame_wait"),
+    (HITCH_HEAPFEED, "heapfeed"),
+    (HITCH_PSO_WAIT, "pso"),
+    (HITCH_TEX_MAKE, "tex_make"),
+    (HITCH_HEAP_MAKE, "heap_make"),
+    (HITCH_BEHIND_COPIES, "behind_copies"),
+    (HITCH_CARD_IDLE, "card_idle"),
+    (HITCH_RELAY_FETCH, "relay_fetch"),
+    (HITCH_REFLEX, "reflex"),
+    (HITCH_TICK, "tick"),
+    (HITCH_TICK_SPARE, "tick_spare"),
+    (HITCH_TICK_LATE, "tick_late"),
+];
+/// How many frames before a late one its line tells of: what held it up is often a frame or two back.
+const HITCH_BEFORE: usize = 4;
+
+/// What a frame's places say for a late frame's line: the times of half a millisecond or more.
+fn hitch_told(us: &[u64; HITCH_PLACES]) -> String {
+    use std::fmt::Write;
+    let mut told = String::new();
+    for (place, name) in HITCH_TIMES {
+        if us[place] >= 500 {
+            let _ = write!(told, "{}{name} {:.1}", if told.is_empty() { "" } else { ", " }, us[place] as f64 / 1e3);
+        }
+    }
+    told
+}
+static HITCH_US: [std::sync::atomic::AtomicU64; HITCH_PLACES] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; HITCH_PLACES];
 static HITCH_DRAWN_PREV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[inline]
@@ -1666,6 +1799,12 @@ pub(crate) fn note_hitch_us(slot: usize, us: u64) {
     if us > 0 && hitch_threshold_us() != 0 {
         HITCH_US[slot].fetch_add(us, Ordering::Relaxed);
     }
+}
+
+/// Whether late frames are told of, and so what they are made of is counted.
+#[inline]
+pub(crate) fn hitches_on() -> bool {
+    hitch_threshold_us() != 0
 }
 
 fn hitch_threshold_us() -> u64 {
@@ -1941,7 +2080,10 @@ static HOST: OnceLock<Option<Host>> = OnceLock::new();
 /// behaves as before: nothing executes).
 pub(crate) fn host() -> Option<&'static Host> {
     HOST.get_or_init(|| match create() {
-        Ok(host) => Some(host),
+        Ok(host) => {
+            crate::shortsends::frame();
+            Some(host)
+        }
         Err(e) => {
             tracing::error!(error = %e, "host device: no D3D12 device; command lists will not run");
             None
@@ -2067,6 +2209,7 @@ fn create() -> windows::core::Result<Host> {
         let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
+        crate::cardothers::start(device.GetAdapterLuid());
         let nvidia = adapter
             .as_ref()
             .and_then(|a| a.GetDesc1().ok())
@@ -2141,7 +2284,7 @@ fn create() -> windows::core::Result<Host> {
         crate::pipeline::samplers::prime(&device);
         Ok(Host {
             device,
-            queues: [queue, compute],
+            queues: [queue, compute].map(HostQueue::new),
             fences: [fence, compute_fence],
             submitted: Mutex::new([0; 2]),
             signalled: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
@@ -2149,7 +2292,7 @@ fn create() -> windows::core::Result<Host> {
             ordered: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
             sends_made: std::sync::atomic::AtomicBool::new(false),
             sends_at: std::sync::atomic::AtomicU64::new(0),
-            copy_queue,
+            copy_queue: HostQueue::new(copy_queue),
             copy_fence,
             copy_sent: std::sync::atomic::AtomicU64::new(0),
             copy_waited: Mutex::new([0; 2]),
@@ -2383,6 +2526,9 @@ pub(crate) struct HostList {
     /// Its timestamps of the card's clock, for the profiler's zones
     /// (`crate::cardzones`).
     pub(crate) zones: crate::cardzones::OnList,
+    /// What its work is known to take, kept while frames are generated
+    /// (`crate::shortsends`).
+    pub(crate) short: crate::shortsends::OnList,
     /// The texts of the markers `note_op` and `note_program` set, in order
     /// (for device-removed data without marker texts), with the host GPU
     /// range a copy reads.
@@ -3497,14 +3643,129 @@ struct CardWork {
     differs: (ID3D12Resource, usize, u64),
     /// Where the pieces that differ are fetched to: PC memory, mapped.
     fetched: Option<(ID3D12Resource, usize, u64)>,
-    /// The dwords of `differs` taken by plans whose results were not read
-    /// yet.
-    taken: u32,
-    /// Plans made and not done with (`Host::card_done`).
-    out: u32,
+    /// The dwords of `differs` taken by plans not done with
+    /// (`Host::card_done`).
+    results: Results,
     /// The fetch inside flights ([`inflight_fetch`]), if it is on and was
     /// made.
     inflight: Option<CardInflight>,
+}
+
+/// The dwords of the compare's results ([`CardWork::differs`]), taken in a
+/// ring: each plan takes its own behind those of the plan before, and they
+/// are free again once it and every plan before it are done with. (They were
+/// free only when no plan was out: a card that always has the next frame
+/// waiting comes to no such moment, and all that was in the air had to be
+/// waited for each time the half of them was taken.)
+struct Results {
+    dwords: u64,
+    /// Dwords taken since the start, with those passed over at the end of
+    /// the area.
+    taken: u64,
+    /// Plans begun since the start, and those not done with, oldest first:
+    /// where its dwords begin (as `taken` counts), and whether it is done.
+    begun: u64,
+    plans: std::collections::VecDeque<(u64, bool)>,
+}
+
+impl Results {
+    fn new(bytes: u64) -> Results {
+        Results { dwords: bytes / 4, taken: 0, begun: 0, plans: Default::default() }
+    }
+
+    /// The plan whose dwords are taken from here on: its number.
+    fn begin(&mut self) -> u64 {
+        self.plans.push_back((self.taken, false));
+        self.begun += 1;
+        self.begun
+    }
+
+    /// `pieces` dwords in a row for the plan begun last: the first one's
+    /// place; `None` where so many are not free.
+    fn take(&mut self, pieces: u32) -> Option<u32> {
+        let (at, pieces) = (self.taken % self.dwords, u64::from(pieces));
+        let from = if at + pieces > self.dwords { self.taken + self.dwords - at } else { self.taken };
+        if from + pieces > self.oldest() + self.dwords {
+            return None;
+        }
+        self.taken = from + pieces;
+        Some((from % self.dwords) as u32)
+    }
+
+    /// Plan `plan` is done with.
+    fn done(&mut self, plan: u64) {
+        let first = self.begun + 1 - self.plans.len() as u64;
+        if let Some(i) = plan.checked_sub(first)
+            && let Some(plan) = self.plans.get_mut(i as usize)
+        {
+            plan.1 = true;
+        }
+        while self.plans.front().is_some_and(|plan| plan.1) {
+            self.plans.pop_front();
+        }
+    }
+
+    fn oldest(&self) -> u64 {
+        self.plans.front().map_or(self.taken, |plan| plan.0)
+    }
+
+    /// Whether the half of them is taken by plans not done with.
+    fn low(&self) -> bool {
+        (self.taken - self.oldest()) * 2 > self.dwords
+    }
+}
+
+#[cfg(test)]
+mod results_tests {
+    use super::Results;
+
+    /// Plans that always overlap: the area goes round with no moment in which none is out, and no dword belongs to
+    /// two of them.
+    #[test]
+    fn goes_round_while_plans_are_always_out() {
+        let mut results = Results::new(100 * 4);
+        let mut out = std::collections::VecDeque::new();
+        for i in 0..1000u32 {
+            let plan = results.begin();
+            let ranges = [7, 1 + i % 13].map(|n| results.take(n).map(|at| (at, at + n)).expect("room"));
+            for (from, to) in ranges {
+                assert!(to <= 100);
+                let taken = |a: u32, b: u32| from < b && a < to;
+                assert!(!out.iter().any(|(_, held): &(u64, [(u32, u32); 2])| held.iter().any(|&(a, b)| taken(a, b))));
+            }
+            out.push_back((plan, ranges));
+            if out.len() == 3 {
+                results.done(out.pop_front().unwrap().0);
+            }
+            assert!(!results.low() || results.taken - results.oldest() > 50);
+        }
+    }
+
+    #[test]
+    fn nothing_is_given_twice_and_all_comes_back() {
+        let mut results = Results::new(100 * 4);
+        let first = results.begin();
+        assert_eq!(results.take(60), Some(0));
+        let second = results.begin();
+        // 40 are left at the end of the area, and none behind it.
+        assert_eq!(results.take(41), None);
+        assert_eq!(results.take(30), Some(60));
+        assert!(results.low());
+        // Done out of order: the older plan's stay taken, and so do all behind them.
+        results.done(second);
+        assert_eq!(results.take(20), None);
+        results.done(first);
+        assert!(!results.low() && results.plans.is_empty());
+        let third = results.begin();
+        // The ten at the end are passed over.
+        assert_eq!(results.take(20), Some(0));
+        assert_eq!(results.take(101), None);
+        results.done(third);
+        results.done(third);
+        results.begin();
+        assert_eq!(results.take(100), None);
+        assert_eq!(results.take(80), Some(20));
+    }
 }
 
 /// What the fetch inside flights needs ([`inflight_fetch`], [`CARD_FETCH`]).
@@ -3774,8 +4035,7 @@ impl HeapScatter {
     /// to graphics, so a copy-queue wait cannot hold up those same lists.
     fn signal(&self, host: &Host) {
         let value = self.sent.load(Ordering::Relaxed) + 1;
-        // SAFETY: our graphics queue and the scatter fence.
-        if let Err(e) = unsafe { host.queues[crate::queues::GRAPHICS].Signal(&self.fence, value) } {
+        if let Err(e) = host.queues[crate::queues::GRAPHICS].signal(&self.fence, value) {
             fail(format_args!("heap scatter could not be followed by a signal ({e})"));
         }
         self.sent.store(value, Ordering::Relaxed);
@@ -3788,9 +4048,9 @@ impl HeapScatter {
         if value <= self.waited.load(Ordering::Relaxed) {
             return;
         }
-        // SAFETY: the signal is already on graphics before this wait.
+        // SAFETY: a plain query. The signal is on graphics before the wait.
         if unsafe { self.fence.GetCompletedValue() } < value
-            && let Err(e) = unsafe { host.copy_queue.Wait(&self.fence, value) }
+            && let Err(e) = host.copy_queue.wait(&self.fence, value)
         {
             fail(format_args!("the copy queue could not wait for heap scatter ({e})"));
         }
@@ -3943,9 +4203,11 @@ fn inflight_fetch() -> bool {
 }
 
 /// The bytes of the PC's memory pieces fetched inside flights go to
-/// ([`inflight_fetch`]): 64 MiB, 1,024 slots ([`inflight_slots`]). A
-/// flight whose flagged pieces find no free slot lands the old way.
-const INFLIGHT_FETCH_BYTES: u64 = 64 << 20;
+/// ([`inflight_fetch`]): 128 MiB, 2,048 slots ([`inflight_slots`]). A
+/// flight whose flagged pieces find no free slot lands the old way, its
+/// fetch behind every flight sent by then: a frame or more, now that two are
+/// in the air (`crate::presentahead`; it was half as many slots for one).
+const INFLIGHT_FETCH_BYTES: u64 = 128 << 20;
 
 /// A slot of [`CARD_FETCH`]: a 64 KiB piece as the compare cuts it, widened
 /// to 16 bytes at both ends (one more 16-byte step where the copy does not
@@ -4092,6 +4354,8 @@ struct CardPlan {
     /// With [`late`], the number of this plan's send of changed ranges
     /// (`QUEUE_ORDER`); else 0.
     sent_as: u64,
+    /// Its number in [`CardWork::results`].
+    results: u64,
     /// Whether the compare's list fetches the flagged pieces itself
     /// ([`inflight_fetch`]): every compared range has its [`CARD_FETCH`].
     inflight: bool,
@@ -4675,7 +4939,10 @@ fn flagged_pieces(flags: &[(usize, u32, bool)]) -> std::collections::HashSet<(us
 /// descriptor slots, upload
 /// memory and scratch chunks are held until then, and a frame's lists held
 /// all at once ran the slots out before.
-const LATE_MOST: usize = 256;
+/// With presents made ahead (`crate::presentahead`) two whole frames are in
+/// the air most of the time, 130 lists each and more in the title's busy
+/// places: at 256 the submitting thread stood at the end of every frame.
+const LATE_MOST: usize = 384;
 
 /// Per host copy, the ranges a submission's shaders may write, as declared
 /// (address, end).
@@ -6583,6 +6850,7 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     let us = waiting.elapsed().as_micros() as u64;
     LATE_STATS[12].fetch_add(us, Ordering::Relaxed);
     LATE_WAITED[why.min(10)].fetch_add(us, Ordering::Relaxed);
+    note_hitch_us(HITCH_SETTLED + why.min(WHY_FENCE), us);
     SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
     note_hitch_us(HITCH_GPU_WAIT, us);
 }
@@ -6721,11 +6989,55 @@ fn relay_hand_back(back: &[Declared]) {
     }
 }
 
+/// What the frame-rate lines said of the waits for the card since the last line of theirs ([`waits_line`]): the waits
+/// and their microseconds, by why (the `WHY_` places); and [`INFLIGHT_STATS`] with the microseconds of the landings'
+/// own fetches.
+static WAITS: Mutex<([u64; WHY_FENCE + 1], [u64; WHY_FENCE + 1], [u64; 5])> =
+    Mutex::new(([0; WHY_FENCE + 1], [0; WHY_FENCE + 1], [0; 5]));
+
+/// Every few seconds: what the submitting thread waited for the card for, and how the pieces the card's compares
+/// flagged came down.
+fn waits_line() {
+    let (counts, us, fetched) = std::mem::take(&mut *WAITS.lock().unwrap_or_else(|e| e.into_inner()));
+    if counts.iter().all(|&n| n == 0) && fetched.iter().all(|&n| n == 0) {
+        return;
+    }
+    let why = |why: usize| format!("{} ({:.0} ms)", counts[why], us[why] as f64 / 1e3);
+    tracing::info!(
+        "waits for the card in the last seconds: {} for title memory changed under shader writes, {} for title memory \
+         read, {} for a memory value, {} for a fence, {} for fewer lists in the air, {} for a step of ours, {} \
+         otherwise; pieces the card found changed: {} ({:.0} MB) came down in their flights, {} landings fetched theirs \
+         behind them ({:.0} ms), {} of them for want of room",
+        why(WHY_STALE),
+        why(WHY_READ),
+        why(WHY_VALUE),
+        why(WHY_FENCE),
+        why(WHY_MOST),
+        why(WHY_RUN),
+        why(WHY_SYNC),
+        fetched[0],
+        fetched[1] as f64 / (1 << 20) as f64,
+        fetched[3],
+        fetched[4] as f64 / 1e3,
+        fetched[2],
+    );
+}
+
 /// For the frame-rate line, with [`late`]: what the line of flights did
 /// per frame since the last one.
 fn late_line(frames: f64) {
     if !late() {
         return;
+    }
+    {
+        let mut waits = WAITS.lock().unwrap_or_else(|e| e.into_inner());
+        for why in WHY_SYNC..=WHY_FENCE {
+            waits.0[why] += LATE_STATS[why].load(Ordering::Relaxed);
+            waits.1[why] += LATE_WAITED[why].load(Ordering::Relaxed);
+        }
+        for (sum, now) in waits.2.iter_mut().zip(INFLIGHT_STATS.iter().chain([&RELAY_STATS[3]])) {
+            *sum += now.load(Ordering::Relaxed);
+        }
     }
     let s: Vec<f64> = LATE_STATS.iter().map(|s| s.swap(0, Ordering::Relaxed) as f64 / frames).collect();
     tracing::debug!(
@@ -7459,6 +7771,7 @@ impl Host {
                 _alive: Counted::new(),
                 queries: crate::query::OnList::default(),
                 zones: crate::cardzones::OnList::default(),
+                short: crate::shortsends::OnList::default(),
                 notes: Mutex::default(),
                 #[cfg(feature = "diagnostics")]
                 stamps: OnceLock::new(),
@@ -7480,6 +7793,7 @@ impl Host {
                 Some(CardClock {
                     fences: [fence()?, fence()?],
                     host: self.fences.clone(),
+                    copies: self.copy_fence.clone(),
                     state: Mutex::new(ClockState {
                         sent: [0; 2],
                         idle: [Some(now); 2],
@@ -8029,8 +8343,7 @@ impl Host {
     fn signal_copies(&self) {
         if COPIES_UNSIGNALLED.swap(false, Ordering::Relaxed) {
             let value = self.copy_sent.load(Ordering::Acquire) + 1;
-            // SAFETY: our queue and its fence.
-            if let Err(e) = unsafe { self.copy_queue.Signal(&self.copy_fence, value) } {
+            if let Err(e) = self.copy_queue.signal(&self.copy_fence, value) {
                 fail(format_args!("the copy queue's fence could not be signalled ({e})"));
             }
             self.copy_sent.store(value, Ordering::Release);
@@ -8060,13 +8373,29 @@ impl Host {
         if unsafe { self.copy_fence.GetCompletedValue() } >= value {
             return;
         }
-        // SAFETY: our queue and the copy queue's fence, at a value whose
-        // signal is on the copy queue.
-        if let Err(e) = unsafe { self.queues[queue].Wait(&self.copy_fence, value) } {
+        // At a value whose signal is on the copy queue.
+        if let Err(e) = self.queues[queue].wait(&self.copy_fence, value) {
             fail(format_args!("a host queue could not be told to wait for the copy queue ({e})"));
         }
         COPY_WAITS[1].fetch_add(1, Ordering::Relaxed);
         crate::cardzones::behind(queue, crate::cardzones::WAIT_COPY);
+        self.clock_waits(queue, Behind::Copies(value));
+    }
+
+    /// Host queue `queue` was just told to wait for `behind`: for the card's
+    /// clock, which sees how long it stands there once what was sent to it
+    /// before has run.
+    fn clock_waits(&self, queue: usize, behind: Behind) {
+        let Some(clock) = self.card_clock() else {
+            return;
+        };
+        self.queues[queue].then(move || {
+            let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
+            let before = state.sent[queue];
+            state.waits[queue].push_back((before, behind));
+            drop(state);
+            clock.waits[queue].notify_one();
+        });
     }
 
     /// Ahead of submission `number`'s lists and of everything else of it:
@@ -8665,19 +8994,32 @@ impl Host {
     /// Lists of ours just went to host queue `queue`: the clock's signal
     /// goes behind them, and that queue's idle stretch, if one was under
     /// way, ends here, with the card's if the other queue was idle too
-    /// ([`CARD_CLOCK_US`]).
+    /// ([`CARD_CLOCK_US`]). Lists kept behind a present went there only when
+    /// they are handed over ([`HostQueue::then`]).
     fn card_sent(&self, queue: usize) {
         let Some(clock) = self.card_clock() else {
             return;
         };
         let _host = crate::submitzones::within(crate::submitzones::Kind::Host);
+        self.queues[queue].then(move || {
+            if let Some(host) = host() {
+                host.clock_sent(clock, queue);
+            }
+        });
+    }
+
+    /// [`Host::card_sent`], once the lists are on the queue itself.
+    fn clock_sent(&self, clock: &'static CardClock, queue: usize) {
         let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
         state.sent[queue] += 1;
-        // SAFETY: our queue and the clock's fence.
-        let _ = unsafe { self.queues[queue].Signal(&clock.fences[queue], state.sent[queue]) };
+        // SAFETY: our queue and the clock's fence. What this is behind is on
+        // the queue: this runs in its order.
+        let _ = unsafe { self.queues[queue].raw().Signal(&clock.fences[queue], state.sent[queue]) };
         if state.idle[queue].take().is_some() {
             if let Some((since, worked_then)) = state.none.take() {
-                CARD_CLOCK_US[0].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+                let us = since.elapsed().as_micros() as u64;
+                note_hitch_us(HITCH_CARD_IDLE, us);
+                CARD_CLOCK_US[0].fetch_add(us, Ordering::Relaxed);
                 CARD_CLOCK_US[1].fetch_add(worked().saturating_sub(worked_then), Ordering::Relaxed);
             }
             clock_both(&mut state);
@@ -8765,8 +9107,7 @@ impl Host {
                 pso,
                 differs: (differs, data as usize, RESULTS),
                 fetched: None,
-                taken: 0,
-                out: 0,
+                results: Results::new(RESULTS),
                 inflight: if inflight_fetch() { self.make_card_inflight(RESULTS) } else { None },
             })
         }
@@ -9137,12 +9478,12 @@ impl Host {
             _synced: dirty.into_iter().map(|(shadow, _)| shadow).chain(held).collect(),
             lists: used,
             sent_as,
+            results: work.results.begin(),
             inflight: false,
             inflight_landed: 0,
         };
         // Each byte once, as the copy-back joins the declared ranges. The
         // results go behind those of plans still in the air.
-        let mut at = work.taken;
         for (shadow, mut ranges) in declared {
             join_ranges(&mut ranges, []);
             let twin = shadow.card_sides().is_some_and(|(_, before, _)| before.is_some());
@@ -9150,20 +9491,16 @@ impl Host {
                 let Some(span) = shadow.card_span(from, to) else {
                     continue;
                 };
-                let compared = twin && u64::from(at + span.pieces) * 4 <= work.differs.2;
+                let at = if twin { work.results.take(span.pieces) } else { None };
                 plan.ranges.push(CardRange {
                     shadow: shadow.clone(),
                     declared: (from, to),
                     span,
-                    at,
-                    compared,
+                    at: at.unwrap_or(0),
+                    compared: at.is_some(),
                 });
-                if compared {
-                    at += span.pieces;
-                }
             }
         }
-        work.taken = at;
         if plan.ranges.iter().any(|r| r.compared) {
             let check = new_tail_list_if_needed(tail.is_some(), || {
                 work.check.pop().or_else(|| self.own_pair()).unwrap_or_else(|| {
@@ -9265,25 +9602,22 @@ impl Host {
                 plan.lists.push((true, check));
             }
         }
-        work.out += 1;
         Some(plan)
     }
 
     /// With [`late`]: whether the compare's result area is half taken by
-    /// plans in the air. It starts from the beginning only when no plan is
-    /// out, so the caller lets the flights land first.
+    /// plans in the air: the caller lets the flights land first.
     fn card_results_low(&self) -> bool {
         CARD_WORK
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .is_some_and(|work| u64::from(work.taken) * 8 > work.differs.2)
+            .is_some_and(|work| work.results.low())
     }
 
     /// The plan's submission has run and its results were read
-    /// ([`Host::card_back`]): its lists are free for the next plan. Called
-    /// when nothing of ours is on the card, so the compare's results start
-    /// from the beginning again.
+    /// ([`Host::card_back`], [`Host::relay_card_back`]): its lists are free
+    /// for the next plan, and so are the results it took.
     fn card_done(&self, plan: CardPlan) {
         let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
         let Some(work) = work.as_mut() else {
@@ -9292,12 +9626,7 @@ impl Host {
         for (check, list) in plan.lists {
             if check { work.check.push(list) } else { work.sync.push(list) }
         }
-        work.out = work.out.saturating_sub(1);
-        // With the relay other plans may be on the card, their results
-        // not read yet: the area starts again only when none is out.
-        if !late() || work.out == 0 {
-            work.taken = 0;
-        }
+        work.results.done(plan.results);
     }
 
     /// The relay's own list, fence, event for [`Host::relay_card_back`].
@@ -9378,7 +9707,7 @@ impl Host {
                 list.Close()?;
                 let graphics = &self.queues[crate::queues::GRAPHICS];
                 crate::residency::execute(graphics, &[Some(list.cast::<ID3D12CommandList>()?)]);
-                graphics.Signal(fence, sent)?;
+                graphics.signal(fence, sent)?;
                 self.card_sent(crate::queues::GRAPHICS);
                 fence.SetEventOnCompletion(sent, event)?;
                 let _waiting = larp_tracy::zone!("wait: the card (a level read back)");
@@ -9527,7 +9856,7 @@ impl Host {
                     crate::queues::WHY_SEND,
                 );
                 crate::residency::execute(graphics, &lists);
-                graphics.Signal(&fence, sent)?;
+                graphics.signal(&fence, sent)?;
                 {
                     let mut mark = RELAY_FETCH.lock().unwrap_or_else(|e| e.into_inner());
                     let told = mark.as_ref().map_or(0, |m| m.told);
@@ -9560,6 +9889,7 @@ impl Host {
         }
         let us = waiting.elapsed().as_micros() as u64;
         RELAY_STATS[3].fetch_add(us, Ordering::Relaxed);
+        note_hitch_us(HITCH_RELAY_FETCH, us);
         {
             use crate::shadow::CARD_STATS;
             CARD_STATS[3].fetch_add(pieces.len() as u64, Ordering::Relaxed);
@@ -10029,23 +10359,14 @@ impl Host {
         if value <= waited[queue] || unsafe { self.fences[crate::queues::other(queue)].GetCompletedValue() } >= value {
             return false;
         }
-        // SAFETY: our queue and the other queue's fence, at a value whose
-        // signal is on that queue.
-        if let Err(e) = unsafe { self.queues[queue].Wait(&self.fences[crate::queues::other(queue)], value) } {
+        // At a value whose signal is on that queue, or kept for it.
+        if let Err(e) = self.queues[queue].wait(&self.fences[crate::queues::other(queue)], value) {
             fail(format_args!("a host queue could not be told to wait for the other ({e})"));
         }
         waited[queue] = value;
         crate::queues::waited(queue, why);
         crate::cardzones::behind(queue, crate::cardzones::WAIT_OTHER);
-        // For the card's clock: the queue stands at this wait once what
-        // was sent to it so far has run, until the other reaches `value`.
-        if let Some(clock) = self.card_clock() {
-            let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
-            let before = state.sent[queue];
-            state.waits[queue].push_back((before, value));
-            drop(state);
-            clock.waits[queue].notify_one();
-        }
+        self.clock_waits(queue, Behind::Other(value));
         true
     }
 
@@ -10055,8 +10376,9 @@ impl Host {
         let (mut card, mut ours) = (0, 0);
         // SAFETY: plain queries of our queue.
         unsafe {
-            self.queues[queue].GetClockCalibration(&mut card, &mut ours).ok()?;
-            Some((card, self.queues[queue].GetTimestampFrequency().ok()?))
+            let queue = self.queues[queue].raw();
+            queue.GetClockCalibration(&mut card, &mut ours).ok()?;
+            Some((card, queue.GetTimestampFrequency().ok()?))
         }
     }
 
@@ -10065,8 +10387,7 @@ impl Host {
     fn signal(&self, submitted: &mut [u64; 2], queue: usize) -> windows::core::Result<u64> {
         submitted[queue] += 1;
         let value = submitted[queue];
-        // SAFETY: our queue and its fence.
-        unsafe { self.queues[queue].Signal(&self.fences[queue], value) }?;
+        self.queues[queue].signal(&self.fences[queue], value)?;
         self.signalled[queue].store(value, Ordering::Release);
         Ok(value)
     }
@@ -10090,6 +10411,7 @@ impl Host {
             unsafe {
                 match display {
                     Some(q) => q.copy(lists)?,
+                    None if queue == crate::queues::GRAPHICS => crate::shortsends::execute(&self.queues[queue], lists),
                     None => crate::residency::execute(&self.queues[queue], lists),
                 }
             }
@@ -10134,6 +10456,9 @@ impl Host {
                     unsafe {
                         match display {
                             Some(q) => q.copy(&lists[a..b])?,
+                            None if queue == crate::queues::GRAPHICS => {
+                                crate::shortsends::execute(&self.queues[queue], &lists[a..b]);
+                            }
                             None => crate::residency::execute(&self.queues[queue], &lists[a..b]),
                         }
                     }
@@ -10246,7 +10571,7 @@ impl Host {
     /// of a page fault on an RX 9070 XT). `LARP_TILES_AFTER_COPIES=0`
     /// leaves that wait out. Either way the send is marked, so that every
     /// compute submission from here on goes behind it ([`Host::sends_signal`]).
-    pub(crate) fn tiles_send(&self, unmaps: bool, send: impl FnOnce(&ID3D12CommandQueue)) {
+    pub(crate) fn tiles_send(&self, unmaps: bool, send: impl FnOnce(&HostQueue)) {
         if unmaps {
             self.behind_copies(crate::queues::GRAPHICS);
             self.graphics_send(crate::queues::SEND_TILES, |_| false);
@@ -10259,6 +10584,25 @@ impl Host {
         crate::submitzones::host(|| send(&self.queues[crate::queues::GRAPHICS]));
     }
 
+    /// Tile mappings of `crate::sparse`'s buffers, made and taken out, on
+    /// the copy queue (`crate::sparse::on_copies`): `send` puts them there.
+    /// The copies into the chunks go to the same queue behind them, so
+    /// neither needs a wait, and a copy to one chunk of a buffer never runs
+    /// against a mapping of another. The graphics queue goes behind them
+    /// here, the compute queue ahead of its next lists
+    /// ([`Host::behind_copies`]), as both do for copies.
+    ///
+    /// On the graphics queue ([`Host::tiles_send`]) the copies had to wait
+    /// until that queue, a frame or two behind, came to the mapping, and it
+    /// then stood until they had run: 5 ms for 32 MB of streamed geometry
+    /// and 15 for 64 on an RX 6800 XT, where this way costs it nothing
+    /// (32 MB) and 4 ms.
+    pub(crate) fn tiles_send_on_copies(&self, send: impl FnOnce(&HostQueue)) {
+        crate::submitzones::host(|| send(&self.copy_queue));
+        COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
+        self.behind_copies(crate::queues::GRAPHICS);
+    }
+
     /// A send mapped chunks of the pieces' buffers on the graphics queue
     /// (`crate::sparse::send`, under the submission lock): a fence of
     /// their own is signalled behind them there, for the copy queue
@@ -10266,8 +10610,7 @@ impl Host {
     /// the submissions.
     pub(crate) fn geometry_tiles_sent(&self) {
         let value = self.tiles_sent.load(Ordering::Relaxed) + 1;
-        // SAFETY: our queue and a fence of ours.
-        if let Err(e) = unsafe { self.queues[crate::queues::GRAPHICS].Signal(&self.tiles_fence, value) } {
+        if let Err(e) = self.queues[crate::queues::GRAPHICS].signal(&self.tiles_fence, value) {
             fail(format_args!("the tile mappings' fence could not be signalled on the graphics queue ({e})"));
         }
         self.tiles_sent.store(value, Ordering::Relaxed);
@@ -10292,9 +10635,8 @@ impl Host {
         if unsafe { self.tiles_fence.GetCompletedValue() } >= value {
             return;
         }
-        // SAFETY: our queue and a fence of ours, at a value whose signal is
-        // on the graphics queue.
-        if let Err(e) = unsafe { self.copy_queue.Wait(&self.tiles_fence, value) } {
+        // At a value whose signal is on the graphics queue, or kept for it.
+        if let Err(e) = self.copy_queue.wait(&self.tiles_fence, value) {
             fail(format_args!("the copy queue could not be told to wait for the tile mappings ({e})"));
         }
         crate::pieces::copies_waited();
@@ -10419,9 +10761,8 @@ impl Host {
         if unsafe { fence.GetCompletedValue() } >= value {
             return;
         }
-        // SAFETY: our queue and the relay's fence, at a value whose signal
-        // is on the graphics queue.
-        if let Err(e) = unsafe { self.queues[crate::queues::COMPUTE].Wait(&fence, value) } {
+        // At a value whose signal is on the graphics queue, or kept for it.
+        if let Err(e) = self.queues[crate::queues::COMPUTE].wait(&fence, value) {
             fail(format_args!("the compute queue could not be told to wait for the relay's fetch ({e})"));
         }
         crate::queues::waited(crate::queues::COMPUTE, crate::queues::WHY_FETCH);
@@ -10538,8 +10879,8 @@ impl Host {
                 Some(q) => q.copy(&[Some(list.cast()?)])?,
                 None => crate::residency::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]),
             }
-            self.queues[crate::queues::GRAPHICS].Signal(fence, value)?;
         }
+        self.queues[crate::queues::GRAPHICS].signal(fence, value)?;
         self.card_sent(crate::queues::GRAPHICS);
         Ok(())
     }
@@ -10777,6 +11118,7 @@ impl Host {
         // The ranges shaders write are counted for it (with the relay).
         crate::shadow::preparing(this_submission);
         let started = std::time::Instant::now();
+        let running = crate::hitchsys::running();
         note_hitch_us(HITCH_PRE_PREP, (started - locked).as_micros() as u64);
         #[cfg(feature = "diagnostics")]
         let (lock, before) = ((locked - called).as_micros() as u64, (started - locked).as_micros() as u64);
@@ -10791,6 +11133,7 @@ impl Host {
         }
         let mut lists = SUBMIT_LISTS.take();
         lists.clear();
+        crate::shortsends::submission();
         // `reserve` counts from the length (0 after the clear), so this keeps
         // a capacity of at least two lists a run: no growth while filling.
         lists.reserve(2 * runs.len());
@@ -10994,6 +11337,7 @@ impl Host {
                 // leave are the textures' from here.
                 list.layouts_submitted();
                 lists.push(Some((*list.list).clone()));
+                crate::shortsends::takes(&list.list, list.short.takes());
                 // Frame generation's colour without the interface: a copy this list recorded
                 // before the title's interface composite is the frame's (`crate::hudless`).
                 crate::hudless::submitted(list.take_hudless());
@@ -11158,6 +11502,7 @@ impl Host {
             false
         };
         let prepared = std::time::Instant::now();
+        crate::hitchsys::running_ends(running);
         // What the lists touch, kept with the flight for the other queue's
         // work while they may run; the lists behind the other queue's
         // flights they need. (Every signal of a host queue is made under the
@@ -11381,7 +11726,7 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             if timing() {
                 // SAFETY: a plain query.
-                let frequency = unsafe { self.queues[crate::queues::GRAPHICS].GetTimestampFrequency() }.unwrap_or(1);
+                let frequency = unsafe { self.queues[crate::queues::GRAPHICS].raw().GetTimestampFrequency() }.unwrap_or(1);
                 let mut timed = 0.0;
                 for (ms, op) in runs[i].slowest(frequency, usize::MAX) {
                     timed += ms;
@@ -11401,7 +11746,7 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             if timing() && started.elapsed() > std::time::Duration::from_millis(50) {
                 // SAFETY: a plain query.
-                let frequency = unsafe { self.queues[crate::queues::GRAPHICS].GetTimestampFrequency() }.unwrap_or(1);
+                let frequency = unsafe { self.queues[crate::queues::GRAPHICS].raw().GetTimestampFrequency() }.unwrap_or(1);
                 let commands = runs[i].notes.lock().unwrap_or_else(|e| e.into_inner()).len();
                 tracing::debug!(ms = started.elapsed().as_millis(), commands, "host lists: a slow one (timing run)");
                 for (ms, op) in runs[i].slowest(frequency, 6) {
@@ -11992,6 +12337,14 @@ impl HostList {
         crate::copystat::add(crate::copystat::C::ResetNs, started.elapsed().as_nanos() as u64);
     }
 
+    /// The fills held for the close (`crate::fillclose`) are `next`'s, the
+    /// list that goes on from this one: into this one's memory still, but
+    /// when that one closes.
+    pub(crate) fn fills_go_on(&self, next: &HostList) {
+        let fills = std::mem::take(&mut self.deferred().at_close);
+        next.deferred().at_close = fills;
+    }
+
     /// [`HostList::reset`] for a list given back ([`HostList::release`]) or
     /// with nothing recorded since: it is opened, and holds nothing of what
     /// it held before.
@@ -12077,6 +12430,7 @@ impl HostList {
         crate::texlevels::reset(std::ptr::from_ref(self) as usize);
         crate::query::reset(self);
         self.zones.reset();
+        self.short.reset();
         if dirty & DIRTY_NAMED != 0 {
             self.named.lock().unwrap_or_else(|e| e.into_inner()).clear();
             for u in &self.used_lately_copy {
@@ -14736,7 +15090,7 @@ pub(crate) fn present_params() -> (u32, DXGI_PRESENT) {
 /// The graphics queue waits for the copy, never for the pacing delay.
 pub(crate) struct FlipQueue {
     graphics: ID3D12CommandQueue,
-    display: ID3D12CommandQueue,
+    display: HostQueue,
     written: ID3D12Fence,
     copied: ID3D12Fence,
     serial: AtomicU64,
@@ -14747,11 +15101,11 @@ impl FlipQueue {
         // SAFETY: a direct queue and two private single-writer fences on this device.
         unsafe {
             Ok(Self {
-                graphics: host.queues[crate::queues::GRAPHICS].clone(),
-                display: host.device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                graphics: host.queues[crate::queues::GRAPHICS].raw().clone(),
+                display: HostQueue::new(host.device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
                     Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
                     ..Default::default()
-                })?,
+                })?),
                 written: host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?,
                 copied: host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?,
                 serial: AtomicU64::new(0),
@@ -14766,17 +15120,48 @@ impl FlipQueue {
         // Existing graphics retirement fences still cover the whole copy.
         unsafe {
             self.graphics.Signal(&self.written, id)?;
-            self.display.Wait(&self.written, id)?;
+            self.display.wait(&self.written, id)?;
             crate::residency::execute(&self.display, lists);
-            self.display.Signal(&self.copied, id)?;
+            self.display.signal(&self.copied, id)?;
             self.graphics.Wait(&self.copied, id)
         }
     }
 }
 
+/// Whose swap chain the window has, by the frame generation asked for:
+/// Intel's for XeSS (`crate::xefg`), AMD's for FSR (`crate::fsrfg::wrap`),
+/// the layer's own otherwise (generation off, DLSS, or FSR paced by the
+/// layer). Taken when the swap chain is made; another one asked for in the
+/// menu makes the swap chain anew at the next present ([`Host::present`]).
+/// From Pinga 1.4.4.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SwapKind {
+    Plain,
+    Intel,
+    Amd,
+}
+
+/// The swap chain the frame generation asked for now wants.
+fn wanted_swap_kind() -> SwapKind {
+    if crate::xefg::wanted() {
+        SwapKind::Intel
+    } else if crate::dlssfg::fsr_proxy_wanted() {
+        SwapKind::Amd
+    } else {
+        SwapKind::Plain
+    }
+}
+
+/// The swap chain is being made anew for another frame generator: the window
+/// keeps the display mode it has.
+static SWAP_REMADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 struct Presenter {
     flip_queue: Option<std::sync::Arc<FlipQueue>>,
     swap_chain: IDXGISwapChain3,
+    /// What the swap chain was made for ([`wanted_swap_kind`]), whether or
+    /// not that one could be made: the same ask does not make it again.
+    kind: SwapKind,
     width: u32,
     height: u32,
     format: DXGI_FORMAT,
@@ -14896,6 +15281,12 @@ struct Meter {
     /// ([`Meter::intervals_line`]).
     presented: Option<std::time::Instant>,
     intervals: Vec<u32>,
+    /// The last frames' times (in microseconds) and what was noted in them, the newest last.
+    noted: std::collections::VecDeque<(u32, [u64; HITCH_PLACES])>,
+    /// The system's counts of pages at the frame before (`crate::hitchsys`).
+    pages: crate::hitchsys::Pages,
+    /// What other programs had of the card until then (`crate::cardothers`).
+    card_others_us: u64,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
     plots: Plots,
@@ -14913,6 +15304,9 @@ impl Meter {
             logged: now,
             presented: None,
             intervals: Vec::new(),
+            noted: std::collections::VecDeque::with_capacity(HITCH_BEFORE + 1),
+            pages: crate::hitchsys::Pages::default(),
+            card_others_us: 0,
             caption: None,
             plots: Plots::new(),
         }
@@ -14951,9 +15345,8 @@ impl Meter {
         self.intervals = times;
     }
 
-    /// Counts a presented frame.
-    fn frame(&mut self, hwnd: HWND) {
-        let now = std::time::Instant::now();
+    /// Counts a frame whose present call returned at `now`.
+    fn frame(&mut self, hwnd: HWND, now: std::time::Instant) {
         let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
         let drawn_now = crate::draw::drawn();
         let frame_draws = drawn_now.saturating_sub(HITCH_DRAWN_PREV.swap(drawn_now, Ordering::Relaxed));
@@ -14962,9 +15355,15 @@ impl Meter {
             self.intervals.push(dt_us);
             crate::frametimes::note((now - before).as_micros() as u64);
             let thresh = hitch_threshold_us();
+            let pages = if thresh > 0 { crate::hitchsys::pages() } else { self.pages };
+            let paged = pages.since(std::mem::replace(&mut self.pages, pages));
+            let others = crate::cardothers::others_us();
+            let others_us = others - std::mem::replace(&mut self.card_others_us, others);
             if thresh > 0 && u64::from(dt_us) >= thresh && !crate::pipeline::startup_active() {
                 // Samples overlap across workers and nested waits. They
                 // cannot be summed or subtracted from wall-clock time.
+                let before: Vec<String> =
+                    self.noted.iter().map(|(us, noted)| format!("{:.1}: {}", f64::from(*us) / 1e3, hitch_told(noted))).collect();
                 tracing::warn!(
                     dt_ms = format_args!("{:.1}", f64::from(dt_us) / 1e3),
                     present_ms = format_args!("{:.1}", h_us[HITCH_PRESENT] as f64 / 1e3),
@@ -14980,11 +15379,30 @@ impl Meter {
                     pso_wait_ms = format_args!("{:.1}", h_us[HITCH_PSO_WAIT] as f64 / 1e3),
                     tex_make_ms = format_args!("{:.1}", h_us[HITCH_TEX_MAKE] as f64 / 1e3),
                     tex_made = h_us[HITCH_TEX_COUNT],
+                    behind_copies_ms = format_args!("{:.1}", h_us[HITCH_BEHIND_COPIES] as f64 / 1e3),
+                    tile_calls = h_us[HITCH_TILE_CALLS],
+                    heap_make_ms = format_args!("{:.1}", h_us[HITCH_HEAP_MAKE] as f64 / 1e3),
+                    rt_rehydrates = h_us[HITCH_RT_REHYDRATES],
+                    rt_over = h_us[HITCH_RT_OVER],
+                    rt_rehydrate_ktris = h_us[HITCH_RT_REHYDRATE_TRIANGLES] / 1000,
+                    rt_builds = h_us[HITCH_RT_BUILDS],
+                    rt_build_ktris = h_us[HITCH_RT_BUILD_TRIANGLES] / 1000,
+                    rt_updates = h_us[HITCH_RT_UPDATES],
                     draws = frame_draws,
                     making = crate::pipeline::making(),
+                    ram_free_mb = available_physical_ram().unwrap_or(0) >> 20,
+                    faults = paged.faults,
+                    pages_read = paged.read,
+                    card_others_ms = format_args!("{:.1}", others_us as f64 / 1e3),
+                    noted = hitch_told(&h_us),
+                    before = before.join(" | "),
                     "hitch: frame interval exceeded threshold"
                 );
             }
+            if self.noted.len() == HITCH_BEFORE {
+                self.noted.pop_front();
+            }
+            self.noted.push_back((dt_us, h_us));
         }
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "larp_gpu::frame", token = crate::frame::current(), "present: counted");
@@ -14997,8 +15415,10 @@ impl Meter {
         }
         self.plots.frame();
         crate::list::thin_frame(now);
-        crate::overlay::perf::frame();
+        crate::overlay::perf::frame(now);
         crate::cardzones::frame();
+        crate::shortsends::frame();
+        crate::rthold::frame();
         let elapsed = self.since.elapsed();
         if elapsed < std::time::Duration::from_secs(1) {
             return;
@@ -15172,6 +15592,9 @@ impl Meter {
         if self.logged.elapsed() >= std::time::Duration::from_secs(5) {
             self.logged = std::time::Instant::now();
             self.intervals_line();
+            crate::presentahead::line();
+            crate::ticklate::line();
+            waits_line();
             crate::submitahead::line(frames);
             crate::reflex::line();
             crate::antilag::line();
@@ -15392,6 +15815,38 @@ impl Host {
             }
         }
         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
+        // The frame before may still be on its way to the screen on a thread
+        // of ours ([`crate::presentahead`]): nothing below touches the swap
+        // chain, or what stands behind it, before that is done.
+        if let Some(done) = crate::presentahead::finish()
+            && let Some(p) = presenter.as_mut()
+        {
+            present_ahead(done.flown, done.air, done.returned - done.called);
+            p.meter.frame(p.hwnd, done.told);
+        }
+        // Another frame generator chosen in the menu (or generation turned on
+        // or off) wants another swap chain: the old one goes, with everything
+        // of ours that names it, and a new one is made below. A window has one
+        // flip-model swap chain at a time.
+        let mut switching = None;
+        if let Some(old) = presenter.as_ref().map(|p| p.kind)
+            && old != wanted_swap_kind()
+        {
+            let began = std::time::Instant::now();
+            // Presents sent ahead hold back buffers until they have run.
+            settle_now(WHY_SYNC);
+            invalidate_target_views();
+            crate::dlssfg::before_new_swap_chain();
+            crate::framewarp::before_resize();
+            // The layer's own references: the chain and the lists that copied into it.
+            *presenter = None;
+            // Then whoever owns it lets the window's swap chain go.
+            crate::fsrfg::unwrap_gone();
+            crate::xefg::destroy();
+            crate::planes::forget_alone();
+            SWAP_REMADE.store(true, Ordering::Release);
+            switching = Some((old, began));
+        }
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
                 Ok(p) => Some(p),
@@ -15401,6 +15856,14 @@ impl Host {
                 }
             };
         }
+        if let Some((from, began)) = switching {
+            tracing::info!(
+                ?from,
+                to = ?presenter.as_ref().map(|p| p.kind),
+                ms = began.elapsed().as_millis() as u64,
+                "swap chain: made anew for the frame generation chosen in the menu"
+            );
+        }
         let p = presenter.as_mut()?;
         // Issue #96: if the HWND was destroyed externally (screensaver / session change / forced
         // WM_CLOSE), stop cleanly instead of running indefinitely as a headless zombie process.
@@ -15409,6 +15872,7 @@ impl Host {
             let alive = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(p.hwnd)).as_bool() };
             if !alive {
                 tracing::error!(hwnd = ?p.hwnd, "present: game window handle is no longer valid; exiting");
+                crate::rthold::end();
                 std::process::exit(1);
             }
         }
@@ -15472,7 +15936,7 @@ impl Host {
         let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now, p.flip_queue.as_ref());
         note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
         if dlssfg_presented {
-            p.meter.frame(p.hwnd);
+            p.meter.frame(p.hwnd, std::time::Instant::now());
             return Some(false);
         }
         // SAFETY: our swap chain, list and a live source texture.
@@ -15554,8 +16018,42 @@ impl Host {
                 copy.hold(Box::new(w.clone()));
             }
             if xefg {
-                if let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
+                // The picture as it was before the title drew its interface
+                // into it (`crate::hudless`), taken at every present so that no
+                // copy is left for a later one; without one, or where the
+                // interface is a plane of the present, the picture itself.
+                let bare = crate::hudless::presented(texture).filter(|_| !drawn);
+                let (scene, resting) = match &bare {
+                    Some(bare) => (bare, crate::hudless::COPY_STATE),
+                    None => (texture, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                };
+                // The interface by itself, where the title gives it as a
+                // plane, with the layer's panels over it as they lie over
+                // the back buffer: laid over the generated pictures with
+                // its own alpha instead of being told from the difference.
+                let interface = if drawn && crate::xefg::interface_apart() {
+                    let planes: Vec<_> = over.iter().map(|plane| (&plane.0.texture, plane.1)).collect();
+                    crate::planes::alone(self, list, &planes, size, format, |picture| {
+                        if crate::overlay::shown()
+                            && let Some(batch) = crate::overlay::record(self, list, picture, format, width, height)
+                        {
+                            copy.hold(Box::new(batch.submitted()));
+                        }
+                    })
+                } else {
+                    None
+                };
+                let alone = interface.as_ref().map(|own| (&own.picture, crate::planes::ALONE_STATE));
+                if let Some(inputs) =
+                    crate::xefg::tag(list, scene, resting, [width, height], bare.is_some() || drawn, alone)
+                {
                     copy.hold(Box::new(inputs));
+                }
+                if let Some(interface) = interface {
+                    copy.hold(Box::new(interface));
+                }
+                if let Some(bare) = bare {
+                    copy.hold(Box::new(bare));
                 }
             }
             if drawn {
@@ -15626,6 +16124,25 @@ impl Host {
                     crate::antilag::frame_type(false);
                 }
                 let (sync_interval, flags) = present_params();
+                // With pictures generated before it the call lasts most of a
+                // frame: a thread of ours makes it, and this one goes on with
+                // the title's next frame.
+                if xefg
+                    && flown != 0
+                    && crate::xefg::generating()
+                    && let Some(host) = host()
+                    && crate::presentahead::start(
+                        &host.queues[crate::queues::GRAPHICS],
+                        &p.swap_chain,
+                        sync_interval,
+                        flags,
+                        flown,
+                        air,
+                    )
+                {
+                    return Some(false);
+                }
+                crate::ticklate::waited(None);
                 let present_t0 = std::time::Instant::now();
                 presented(p.swap_chain.Present(sync_interval, flags));
                 note_hitch_us(HITCH_PRESENT, present_t0.elapsed().as_micros() as u64);
@@ -15636,7 +16153,9 @@ impl Host {
                     present_ahead(flown, air, called.elapsed());
                 }
             }
-            p.meter.frame(p.hwnd);
+            let returned = std::time::Instant::now();
+            crate::presentahead::direct(returned);
+            p.meter.frame(p.hwnd, returned);
             #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
             #[cfg(not(feature = "diagnostics"))]
@@ -15647,7 +16166,7 @@ impl Host {
     /// Graphics queue timestamp frequency in Hz for GPU timing passes (`framewarp`).
     pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
         // SAFETY: live graphics command queue.
-        unsafe { self.queues[crate::queues::GRAPHICS].GetTimestampFrequency().ok() }.filter(|&f| f > 0)
+        unsafe { self.queues[crate::queues::GRAPHICS].raw().GetTimestampFrequency().ok() }.filter(|&f| f > 0)
     }
 
     fn presenter(
@@ -15660,13 +16179,14 @@ impl Host {
             Some(hwnd) => hwnd,
             None => window(width, height)?,
         };
+        let kind = wanted_swap_kind();
         self.log_video_memory("right before the swap chain is made");
         // SAFETY: plain object creation for our window.
         unsafe {
             let mut factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
-            // Intel's XeSS frame generation swap chain when requested (`LARP_XESS_FG=2..4`);
+            // Intel's XeSS frame generation swap chain when XeSS generates;
             // otherwise Streamline's factory proxy, else our plain swap chain.
-            if !crate::xefg::on() {
+            if kind != SwapKind::Intel {
                 if let Some(proxy) = crate::streamline::upgrade_factory(&factory) {
                     factory = proxy;
                 }
@@ -15721,19 +16241,22 @@ impl Host {
                 ..Default::default()
             };
             let mut flip_queue = None;
-            let swap_chain = if let Some(intel) =
-                crate::xefg::swap_chain(&factory, &self.device, &self.queues[crate::queues::GRAPHICS], hwnd, &desc)
-            {
+            let intel = if kind == SwapKind::Intel {
+                crate::xefg::swap_chain(&factory, &self.device, self.queues[crate::queues::GRAPHICS].raw(), hwnd, &desc)
+            } else {
+                None
+            };
+            let swap_chain = if let Some(intel) = intel {
                 intel
             } else {
                 let adaptive = crate::fgpacing::adaptive() && !crate::fsrfg::proxy_asked()
-                    && !crate::streamline::active() && !crate::xefg::on();
+                    && !crate::streamline::active() && kind != SwapKind::Intel;
                 let make = |q: &ID3D12CommandQueue| {
                     factory.CreateSwapChainForHwnd(q, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>()
                 };
                 let custom = adaptive.then(|| {
                     let q = FlipQueue::new(self)?;
-                    let chain = make(&q.display)?;
+                    let chain = make(q.display.raw())?;
                     Ok::<_, windows::core::Error>((chain, q))
                 });
                 let swap_chain = match custom {
@@ -15746,15 +16269,22 @@ impl Host {
                         if let Some(Err(error)) = other {
                             tracing::warn!(%error, "FSR pacing: falling back to default queue");
                         }
-                        make(&self.queues[crate::queues::GRAPHICS])?
+                        make(self.queues[crate::queues::GRAPHICS].raw())?
                     }
                 };
-                match crate::fsrfg::wrap(swap_chain, &self.queues[crate::queues::GRAPHICS]) {
-                    Ok(amd) => amd,
-                    Err(Some(ours)) => ours,
-                    Err(None) => factory
-                        .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                        .cast::<IDXGISwapChain3>()?,
+                // AMD's only while FSR generates: with nothing to generate it
+                // would stand between the title and the screen, a copy and a
+                // present thread more.
+                if kind == SwapKind::Amd {
+                    match crate::fsrfg::wrap(swap_chain, self.queues[crate::queues::GRAPHICS].raw()) {
+                        Ok(amd) => amd,
+                        Err(Some(ours)) => ours,
+                        Err(None) => factory
+                            .CreateSwapChainForHwnd(self.queues[crate::queues::GRAPHICS].raw(), hwnd, &desc, None, None)?
+                            .cast::<IDXGISwapChain3>()?,
+                    }
+                } else {
+                    swap_chain
                 }
             };
             crate::hdr::apply_swap_chain(&swap_chain, format);
@@ -15781,7 +16311,9 @@ impl Host {
             // windowed was requested via settings or LARP_DISPLAY_MODE.
             let asked = DISPLAY_ASKED.load(Ordering::Acquire);
             let env_mode = std::env::var("LARP_DISPLAY_MODE").ok();
-            if startup_borderless(asked, env_mode.as_deref()) {
+            if SWAP_REMADE.swap(false, Ordering::AcqRel) {
+                tracing::info!("display mode: kept for the new swap chain");
+            } else if startup_borderless(asked, env_mode.as_deref()) {
                 let _ = PostMessageW(
                     Some(hwnd),
                     WM_APP_BORDERLESS,
@@ -15801,12 +16333,16 @@ impl Host {
                 tearing = TEARING.load(Ordering::Relaxed),
                 vsync = vsync_requested(),
                 sync_interval = present_params().0,
+                ?kind,
+                amd = crate::fsrfg::proxy(),
+                intel = crate::xefg::presents(),
                 "swap chain: presenting to a window"
             );
             self.log_video_memory("right after the swap chain is made");
             Ok(Presenter {
                 flip_queue,
                 swap_chain,
+                kind,
                 width,
                 height,
                 format,

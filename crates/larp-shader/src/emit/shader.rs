@@ -1539,6 +1539,7 @@ impl Shader {
         }
         self.m.single_latches();
         self.m.shape_loops();
+        self.m.keep_zero_sums();
         let bitcode = self.m.write();
         let mut dxil = Vec::with_capacity(24 + bitcode.len());
         dxil.extend((kind << 16 | 0x66).to_le_bytes());

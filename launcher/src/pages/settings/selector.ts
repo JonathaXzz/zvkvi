@@ -239,7 +239,7 @@ function frameGeneratorNotes(key: string): { info: string[]; warn: string[] } {
   if (gen === 'fsr' || (!isNvidiaGpu() && gen === 'default')) {
     info.push(t('FSR Frame Generation supports 2× only.'))
   } else if (gen === 'xess') {
-    info.push(t('Intel XeSS generates 2×–4×; while it runs, F10 switches 2×, 3×, 4× or Off at once.'))
+    info.push(t('Intel XeSS generates 2×–6×. In F10 a change of generator or count, or Off, takes effect at once.'))
   } else {
     const provider = selectedFrameGenProvider()
     if (provider === 'unlocker' && settingCopy.useMfgUnlocker?.description) {

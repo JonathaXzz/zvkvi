@@ -1,6 +1,7 @@
 //! `larp_shader::sources` (part of what identifies the translator, and so
 //! of every kept translation's key) holds every source of the crate but the
-//! data entries of the rules by hash and the files only tests compile, each
+//! data entries of the rules by hash, the files only tests compile and those
+//! only a few programs' translations run (`larp_shader::marked`), each
 //! exactly once.
 //!
 //! Here, not in `src/`: `lib.rs` is among the sources, and a test added to
@@ -75,7 +76,12 @@ fn sources_holds_every_source_but_the_data_entries_once() {
             .replace('\\', "/");
         let text = std::fs::read_to_string(&path).unwrap();
         let in_sources = listed.contains(text.as_str());
-        if text.starts_with(DATA_ENTRIES) {
+        if larp_shader::marked::FILES.iter().any(|(path, _)| *path == name) {
+            assert!(
+                !in_sources,
+                "{name}: the programs it runs for have it in their own key"
+            );
+        } else if text.starts_with(DATA_ENTRIES) {
             assert!(
                 !in_sources,
                 "{name}: data entries are not the translator's sources"

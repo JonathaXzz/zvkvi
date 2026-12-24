@@ -37,10 +37,10 @@ pub(super) fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Ou
     ));
 }
 
-/// Pulls the latest replacement shaders from upstream VODKA (`skuza-oss/vodka`)
-/// into `root/shader-replace/` before Play or Prepare Shaders, unless a custom
+/// Makes sure `root/shader-replace/` holds the replacement shaders this version goes with
+/// (`runtimes::sync_shader_pack`) before Play or Prepare Shaders, unless a custom
 /// `shader_replace` folder is set. Offline, the existing local shaders stay.
-pub(super) fn sync_latest_og_shaders(
+pub(super) fn sync_og_shaders(
     config: &Config,
     root: &Path,
     output: &mut Output,
@@ -48,8 +48,8 @@ pub(super) fn sync_latest_og_shaders(
     if !config.paths.shader_replace.as_os_str().is_empty() {
         return Ok(());
     }
-    output.message("Checking latest OG VODKA shaders…");
-    match crate::runtimes::sync_latest_shaders(root, |message, bytes, total| {
+    output.message("Checking the replacement shaders…");
+    match crate::runtimes::sync_shader_pack(root, |message, bytes, total| {
         if let Some(total) = total.filter(|&t| t > 0) {
             let pct = (bytes.saturating_mul(100) / total).min(100);
             output.message(format!("{message} ({pct}%)"));
@@ -87,12 +87,12 @@ pub(super) fn sync_latest_og_shaders(
             let dir = root.join("shader-replace");
             if crate::runtimes::has_local_shaders(&dir) {
                 output.note(format!(
-                    "Warning: could not check latest OG VODKA shaders ({error:#}); continuing with existing local shader-replace/."
+                    "Warning: shader-replace/ is not the pack this version goes with, and it could not be downloaded ({error:#}); continuing with the files there."
                 ));
                 Ok(())
             } else {
                 anyhow::bail!(
-                    "Missing 'shader-replace' folder next to ZvkVI-Motor.exe ({}) and could not download the latest OG VODKA shaders: {error:#}",
+                    "Missing 'shader-replace' folder next to ZvkVI-Motor.exe ({}) and could not download the replacement shaders: {error:#}",
                     dir.display()
                 );
             }
@@ -608,7 +608,7 @@ impl Runner {
                         bindings.display()
                     ));
                 }
-                sync_latest_og_shaders(config, root, output)?;
+                sync_og_shaders(config, root, output)?;
                 self.check_cancelled()?;
                 warn_foreign_shaders(config, root, output);
                 if nvidia {
@@ -623,7 +623,7 @@ impl Runner {
                 }
             }
             Kind::Shaders => {
-                sync_latest_og_shaders(config, root, output)?;
+                sync_og_shaders(config, root, output)?;
                 self.check_cancelled()?;
                 warn_foreign_shaders(config, root, output);
             }

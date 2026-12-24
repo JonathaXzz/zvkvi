@@ -55,11 +55,13 @@ pub(crate) enum Doing {
     /// A drain waiting for a texture worker's read of a streamed texture
     /// (argument: its title address) (`crate::texevents`).
     TextureRead,
+    /// Waiting for a present another thread makes (`crate::presentahead`).
+    PresentWait,
 }
 
 impl Doing {
     fn from(n: u32) -> Doing {
-        const ALL: [Doing; 14] = [
+        const ALL: [Doing; 15] = [
             Doing::Nothing,
             Doing::Idle,
             Doing::GuardsLock,
@@ -74,6 +76,7 @@ impl Doing {
             Doing::PipelineMake,
             Doing::PagingWait,
             Doing::TextureRead,
+            Doing::PresentWait,
         ];
         ALL.get(n as usize).copied().unwrap_or(Doing::Nothing)
     }
@@ -184,6 +187,7 @@ fn zone(what: Doing) -> larp_tracy::Zone {
         Doing::PipelineMake => at!("pipeline: make here"),
         Doing::PagingWait => at!("wait: a texture's paging (WDDM)"),
         Doing::TextureRead => at!("wait: a texture worker's read"),
+        Doing::PresentWait => at!("wait: the present before"),
     })
 }
 
@@ -254,6 +258,11 @@ fn after_s() -> u64 {
     *S.get_or_init(|| std::env::var("LARP_STALL_S").ok().and_then(|v| v.parse().ok()).unwrap_or(20))
 }
 
+/// A frame this long, in milliseconds, has what our threads wait for told while it lasts, up to [`LONG_FRAMES`] times:
+/// the line of a late frame comes when all is over, and some of 250 to 500 ms had none of our own waits on it.
+const LONG_FRAME_MS: u128 = 200;
+const LONG_FRAMES: u32 = 40;
+
 /// Starts the thread that watches for stalls, once.
 pub(crate) fn start() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -268,14 +277,29 @@ pub(crate) fn start() {
             // Said at the time, and once more at three times it (what
             // moved between the two tells a slow wait from a stuck one).
             let mut said = 0;
+            // The frames of [`LONG_FRAME_MS`] and more told of so far, and
+            // whether this one is.
+            let mut long = (0, false);
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(100));
+                if let Some(text) = NOTICES.get().and_then(|take| take()) {
+                    tracing::warn!("{text}");
+                }
                 COARSE.store(now_ms(), Relaxed);
                 crate::host::tick();
                 let now = crate::frame::current();
                 if now != frame {
                     (frame, since, said) = (now, std::time::Instant::now(), 0);
+                    long.1 = false;
                     continue;
+                }
+                if !long.1
+                    && long.0 < LONG_FRAMES
+                    && since.elapsed().as_millis() >= LONG_FRAME_MS
+                    && !crate::pipeline::startup_active()
+                {
+                    long = (long.0 + 1, true);
+                    say_as("long frame", &format!("frame {frame} has gone on for over {LONG_FRAME_MS} ms"));
                 }
                 let s = since.elapsed().as_secs();
                 if (said == 0 && s >= after_s()) || (said == 1 && s >= 3 * after_s()) {
@@ -296,6 +320,15 @@ pub(crate) fn start() {
 /// What prints every thread's stack (`larp_loader::dump_stacks`,
 /// [`stacks_with`]).
 static STACKS: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// What has something to log now and then ([`notices_from`]).
+static NOTICES: std::sync::OnceLock<fn() -> Option<String>> = std::sync::OnceLock::new();
+
+/// Has the stall thread ask `take` for something to log at each look, ten times a second: for code that runs
+/// where it may not log itself. (From VODKA v0.9.2.)
+pub fn notices_from(take: fn() -> Option<String>) {
+    let _ = NOTICES.set(take);
+}
 
 /// Keeps `dump` for [`stacks`].
 pub(crate) fn stacks_with(dump: fn()) {
@@ -348,6 +381,11 @@ fn name_of(thread: u32) -> String {
 /// Says what every thread with a slot is waiting for, and the locks'
 /// state, under `why`.
 pub(crate) fn say(why: &str) {
+    say_as("stall", why);
+}
+
+/// [`say`] under `kind` (only a "stall" goes into the file of its own too).
+fn say_as(kind: &str, why: &str) {
     let now = now_ms();
     let taken = (TAKEN.load(Relaxed) as usize).min(SLOTS);
     let mut lines = Vec::new();
@@ -380,7 +418,7 @@ pub(crate) fn say(why: &str) {
         format!("last taken by thread {t} \"{}\" {} ms ago", name_of(t as u32), now.saturating_sub(at))
     };
     let head = format!(
-        "stall: {why}; {}; {} threads of ours noted a wait ({idle} more idle); guards' lock {} ({}), journal's {} ({}); {}",
+        "{kind}: {why}; {}; {} threads of ours noted a wait ({idle} more idle); guards' lock {} ({}), journal's {} ({}); {}",
         crate::host::submitting_now(),
         lines.len(),
         if locks.0 { "held" } else { "free" },
@@ -392,7 +430,7 @@ pub(crate) fn say(why: &str) {
     // Into a file of its own first (`stalls.log` in `LARP_DATA_DIR`):
     // if what stopped the title is the log itself (a writer that no
     // longer reads the output), the lines below never come out.
-    if let Some(dir) = std::env::var_os("LARP_DATA_DIR") {
+    if let Some(dir) = std::env::var_os("LARP_DATA_DIR").filter(|_| kind == "stall") {
         use std::io::Write;
         if let Ok(mut file) =
             std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join("stalls.log"))
@@ -405,6 +443,6 @@ pub(crate) fn say(why: &str) {
     }
     tracing::warn!("{head}");
     for line in lines.iter().chain(&queues) {
-        tracing::warn!("  stall: {line}");
+        tracing::warn!("  {kind}: {line}");
     }
 }

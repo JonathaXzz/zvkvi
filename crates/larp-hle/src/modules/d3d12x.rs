@@ -50,6 +50,7 @@ pub fn use_shader_cache_beside(dir: std::path::PathBuf, pipelines: &str) {
     larp_gpu::shader_cache::use_shader_cache(dir);
 }
 
+pub use larp_gpu::notices_from;
 pub use larp_gpu::pipeline::{save_pipeline_cache, stacks_at_stall, wait_until_all_made};
 /// Offline shader cache warming helpers (`larp prepare-shaders`).
 pub use larp_gpu::shader_cache::{

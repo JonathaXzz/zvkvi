@@ -10,6 +10,8 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::Interface;
 
+use crate::hostqueue::HostQueue;
+
 // Committed read-only textures can be created before paging completes.
 // Submitted lists wait on the GPU. A descriptor rewritten in place may
 // already be visible to an earlier list, so its writer waits on the CPU.
@@ -151,18 +153,18 @@ fn prune(p: &mut Paging, retired: &mut Vec<ID3D12Resource>) {
 /// # Safety
 /// The lists must be closed, valid for this queue, and their resources
 /// kept alive until the GPU completes the batch.
-pub(crate) unsafe fn execute(queue: &ID3D12CommandQueue, lists: &[Option<ID3D12CommandList>]) {
+pub(crate) unsafe fn execute(queue: &HostQueue, lists: &[Option<ID3D12CommandList>]) {
     gate(queue);
     // SAFETY: the caller meets ExecuteCommandLists' requirements.
-    unsafe { queue.ExecuteCommandLists(lists) };
+    unsafe { queue.execute(lists) };
 }
 
-fn gate(queue: &ID3D12CommandQueue) {
+fn gate(queue: &HostQueue) {
     if PENDING.load(Ordering::Acquire) == 0 {
         return;
     }
     let mut retired = Vec::new(); // Release COM references outside the paging lock.
-    let key = queue.as_raw() as usize;
+    let key = queue.raw().as_raw() as usize;
     let mut p = paging();
     prune(&mut p, &mut retired);
     let mut fallback = Vec::new();
@@ -170,8 +172,7 @@ fn gate(queue: &ID3D12CommandQueue) {
         if e.waited.contains(&key) {
             continue;
         }
-        // SAFETY: our queue and a fence of ours.
-        match unsafe { queue.Wait(&e.fence, e.value) } {
+        match queue.wait(&e.fence, e.value) {
             Ok(()) => {
                 e.waited.push(key);
                 ASYNC_COUNTS[3].fetch_add(1, Ordering::Relaxed);

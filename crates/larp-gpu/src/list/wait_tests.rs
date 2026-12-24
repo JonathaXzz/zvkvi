@@ -18,12 +18,12 @@ use crate::host::{Host, host, late};
 use crate::queue::{Releaser, release_held};
 use crate::queues::{COMPUTE, GRAPHICS, for_kind};
 
-const DIRECT: u32 = D3D12_COMMAND_LIST_TYPE_DIRECT.0 as u32;
+pub(super) const DIRECT: u32 = D3D12_COMMAND_LIST_TYPE_DIRECT.0 as u32;
 const COMPUTE_KIND: u32 = D3D12_COMMAND_LIST_TYPE_COMPUTE.0 as u32;
 const EQUAL: u32 = D3D12_COMPARISON_FUNC_EQUAL.0 as u32;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-struct GuestObject(This);
+pub(super) struct GuestObject(pub(super) This);
 
 impl GuestObject {
     fn slot(&self, index: usize) -> *const () {
@@ -40,7 +40,7 @@ impl Drop for GuestObject {
     }
 }
 
-fn queue(kind: u32) -> GuestObject {
+pub(super) fn queue(kind: u32) -> GuestObject {
     let desc = D3D12_COMMAND_QUEUE_DESC {
         Type: if kind == COMPUTE_KIND {
             D3D12_COMMAND_LIST_TYPE_COMPUTE
@@ -62,7 +62,7 @@ fn queue(kind: u32) -> GuestObject {
     GuestObject(result)
 }
 
-fn list(kind: u32, newer: bool) -> GuestObject {
+pub(super) fn list(kind: u32, newer: bool) -> GuestObject {
     let mut allocator = null();
     assert_eq!(
         create_allocator(null(), kind, &ALLOCATOR_IIDS[0], &mut allocator),
@@ -88,19 +88,19 @@ fn list(kind: u32, newer: bool) -> GuestObject {
     GuestObject(result)
 }
 
-fn submit(queue: &GuestObject, list: &GuestObject) {
+pub(super) fn submit(queue: &GuestObject, list: &GuestObject) {
     assert_eq!(close(list.0), S_OK);
     let execute: extern "system" fn(This, u32, *const This) = unsafe { transmute(queue.slot(10)) };
     execute(queue.0, 1, &list.0);
 }
 
-struct GuestWords {
+pub(super) struct GuestWords {
     word: AtomicU64,
     count: AtomicU64,
 }
 
 impl GuestWords {
-    const fn new(word: u64) -> Self {
+    pub(super) const fn new(word: u64) -> Self {
         Self {
             word: AtomicU64::new(word),
             count: AtomicU64::new(0),
@@ -115,7 +115,7 @@ impl GuestWords {
         self.count.load(Ordering::Acquire)
     }
 
-    fn increment_after(&'static self, list: &GuestObject) {
+    pub(super) fn increment_after(&'static self, list: &GuestObject) {
         static ONE: u64 = 1;
         defer_write(
             list.0,
@@ -139,7 +139,7 @@ fn pump() {
     release_held(false, Releaser::Queue);
 }
 
-fn check_runs_once(host: &Host, words: &GuestWords, case: &str) {
+pub(super) fn check_runs_once(host: &Host, words: &GuestWords, case: &str) {
     let deadline = Instant::now() + TIMEOUT;
     while words.count() == 0 && Instant::now() < deadline {
         pump();

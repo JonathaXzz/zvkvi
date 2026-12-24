@@ -11,6 +11,8 @@
 //! with it, and the stage goes on after it: zones end in the order they
 //! began.
 //! A reader of the trace finds the frames by "the title's present".
+//!
+//! In every build the stages of the preparing also have places on the line of a late frame ([`crate::hitchsys`]).
 
 use std::cell::RefCell;
 use larp_tracy::Zone;
@@ -129,30 +131,35 @@ fn of(place: Place) -> Zone {
 pub(crate) struct Opened {
     zone: Option<Zone>,
     outer: Option<Zone>,
+    /// A submission: its last stage ends with it on the late frame's line too.
+    submission: bool,
 }
 
 /// In `place` until the guard goes.
 pub(crate) fn enter(place: Place) -> Opened {
     if !larp_tracy::ON {
-        return Opened { zone: None, outer: None };
+        return Opened { zone: None, outer: None, submission: false };
     }
     let zone = of(place);
     let outer = STAGE.with(|s| s.take());
-    Opened { zone: Some(zone), outer }
+    Opened { zone: Some(zone), outer, submission: false }
 }
 
 /// `Host::submit` until the guard goes: its first stage is the lock.
 pub(crate) fn submission() -> Opened {
     if !larp_tracy::ON {
-        return Opened { zone: None, outer: None };
+        return Opened { zone: None, outer: None, submission: true };
     }
     let zone = larp_tracy::zone!("submission");
     let outer = STAGE.with(|s| s.replace(Some(of(Place::Lock))));
-    Opened { zone: Some(zone), outer }
+    Opened { zone: Some(zone), outer, submission: true }
 }
 
 impl Drop for Opened {
     fn drop(&mut self) {
+        if self.submission {
+            crate::hitchsys::stage(None);
+        }
         if !larp_tracy::ON {
             return;
         }
@@ -165,8 +172,26 @@ impl Drop for Opened {
     }
 }
 
+/// The place of a stage on the line of a late frame, if it is part of the preparing (`prep`).
+fn hitch_place(place: Place) -> Option<usize> {
+    use crate::host as at;
+    Some(match place {
+        Place::AskOnce => at::HITCH_PREP_ASK,
+        Place::Steps => at::HITCH_PREP_REFRESH,
+        Place::Preludes => at::HITCH_PREP_PRELUDES,
+        Place::Flush => at::HITCH_PREP_FLUSH,
+        Place::Snapshots => at::HITCH_PREP_SNAPSHOTS,
+        Place::PiecesSend => at::HITCH_PREP_PIECES,
+        Place::TextureSend => at::HITCH_PREP_TEXTURES,
+        Place::SmallSend => at::HITCH_PREP_SMALL,
+        Place::CardBefore => at::HITCH_PREP_CARD,
+        _ => return None,
+    })
+}
+
 /// The next stage of a submission (or the next part of a place).
 pub(crate) fn to(place: Place) {
+    crate::hitchsys::stage(hitch_place(place));
     if !larp_tracy::ON {
         return;
     }

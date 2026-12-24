@@ -4,20 +4,44 @@ import { t } from '../../i18n'
 import type { Definition } from '../../types'
 import { esc } from '../../ui'
 
+/** Text as the search compares it: lower case and without accents, so "agua" finds "Água". */
+function folded(text: string): string {
+  return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+}
+
 export function searchTerms(query: string): string[] {
-  return [...new Set(query.trim().toLowerCase().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length)
+  return [...new Set(folded(query).trim().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length)
 }
 
 export function matchesTerms(parts: string[], terms: string[]): boolean {
-  const text = parts.join(' ').toLowerCase()
+  const text = folded(parts.join(' '))
   return terms.every(term => text.includes(term))
 }
 
 export function highlighted(text: string, terms: string[]): string {
   if (!terms.length) return esc(text)
+  // Terms are folded: find them in the folded text and mark the characters they came from.
+  const characters = [...text]
+  const from: number[] = []
+  let plain = ''
+  characters.forEach((character, i) => {
+    const piece = folded(character)
+    plain += piece
+    for (let n = 0; n < piece.length; n++) from.push(i)
+  })
   const pattern = terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
-  return text.split(new RegExp('(' + pattern + ')', 'giu'))
-    .map((part, i) => i % 2 ? `<mark>${esc(part)}</mark>` : esc(part)).join('')
+  let html = ''
+  let done = 0
+  for (const match of plain.matchAll(new RegExp(pattern, 'gu'))) {
+    const start = Math.max(from[match.index]!, done)
+    let end = from[match.index + match[0].length - 1]! + 1
+    // An accent written as a character of its own belongs to the letter before it.
+    while (end < characters.length && !folded(characters[end]!)) end++
+    if (end <= start) continue
+    html += esc(characters.slice(done, start).join('')) + `<mark>${esc(characters.slice(start, end).join(''))}</mark>`
+    done = end
+  }
+  return html + esc(characters.slice(done).join(''))
 }
 
 const actions = keybindGroups.flatMap(group => group.actions)
@@ -57,7 +81,7 @@ export function filterRow(row: HTMLElement, key: string, def: Definition | undef
   const buttons = [...row.querySelectorAll('button')].map(button => button.textContent ?? '')
   const hidden = terms.filter(term => !matchesTerms([...text, ...keys, ...buttons, t(section), group?.textContent ?? ''], [term]))
   if (hidden.length) {
-    const match = [...aliases, ...heading].find(part => hidden.some(term => part.toLowerCase().includes(term)))
+    const match = [...aliases, ...heading].find(part => hidden.some(term => folded(part).includes(term)))
     if (match) {
       const hint = document.createElement('span')
       hint.className = 'setting-match'

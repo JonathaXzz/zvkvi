@@ -71,6 +71,8 @@ export interface LaunchOptions {
   rainFix: boolean
   /** ZvkVI: GI low/medium/high with ultra's lighting grid (LARP_GI_FINE_GRID). */
   giFineGrid: boolean
+  /** ZvkVI: the reflections of water traced at the screen's resolution (LARP_WATER_FULL_RES). */
+  waterFullRes: boolean
   gpuCrashDiagnostics: boolean
   dsInput: 'auto' | 'native' | 'sdl'
   dsTriggers: boolean

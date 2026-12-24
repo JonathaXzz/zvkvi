@@ -21,8 +21,14 @@ const NR_DLL: &str = "nvngx_dlssnr.dll";
 const NR_ARCHIVE_SIZE: u64 = 745_405_590;
 const NR_MAX_MEMBER: u64 = 276_162_560;
 
-const OG_VODKA_GITHUB_API: &str = "https://api.github.com/repos/skuza-oss/vodka/releases/latest";
-const OG_VODKA_LATEST_PAGE: &str = "https://github.com/skuza-oss/vodka/releases/latest";
+/// ZvkVI: the release whose replacement shaders go with this port's translator, and the only one taken. Those of
+/// v0.9.0 and later write and read the light tiles' lists in another form (nine bits of a tile's column, for
+/// screens over 4096 pixels wide, VODKA #3916), together with that version's own translation of the other programs
+/// of those lists. Beside ours they would light the wrong tiles. Raise it only with the translator.
+const SHADER_PACK_TAG: &str = "v0.8.1";
+const OG_VODKA_GITHUB_API: &str =
+    "https://api.github.com/repos/skuza-oss/vodka/releases/tags/v0.8.1";
+const OG_VODKA_PINNED_PAGE: &str = "https://github.com/skuza-oss/vodka/releases/tag/v0.8.1";
 const OG_VODKA_TAG_PAGE: &str = "https://github.com/skuza-oss/vodka/releases/tag/";
 const OG_VODKA_DOWNLOADS: &str = "https://github.com/skuza-oss/vodka/releases/download";
 const OG_VODKA_ZIP_ASSET: &str = "vodka-win64.zip";
@@ -96,7 +102,7 @@ enum Source {
     Files {
         base: &'static str,
     },
-    /// The replacement shaders of upstream VODKA's newest release (`sync_latest_shaders`).
+    /// The replacement shaders of upstream VODKA's release [`SHADER_PACK_TAG`] (`sync_shader_pack`).
     LatestOgVodkaShaders,
     /// `vodka-nr-win64.zip` of this fork's release (`install_nr`).
     RdnaNr,
@@ -136,8 +142,8 @@ const PACKAGES: &[Package] = &[
     },
     Package {
         id: "shaders",
-        title: "VODKA replacement shaders (latest)",
-        detail: "Latest fixed shaders pulled automatically from OG VODKA releases on GitHub (skuza-oss/vodka) on launch.",
+        title: "VODKA replacement shaders (v0.8.1)",
+        detail: "The replacement shaders that go with this version's translator: OG VODKA v0.8.1's. Downloaded only when a file is missing or changed.",
         folder: "shader-replace",
         source: Source::LatestOgVodkaShaders,
         members: include!(concat!(env!("OUT_DIR"), "/shader_pack.rs")),
@@ -941,7 +947,7 @@ fn install_one(
 ) -> Result<()> {
     if matches!(package.source, Source::LatestOgVodkaShaders) {
         batch.remaining()?;
-        sync_latest_shaders(root, |message, bytes, total| {
+        sync_shader_pack(root, |message, bytes, total| {
             progress(app, package, message, bytes, total);
         })?;
         return Ok(());
@@ -1248,15 +1254,15 @@ fn fetch_og_release(client: &reqwest::blocking::Client) -> Result<(OgRelease, &'
         Err(err) => errors.push(format!("GitHub release page: {err}")),
     }
     bail!(
-        "Could not check latest OG VODKA release (skuza-oss/vodka): {}",
+        "Could not reach OG VODKA's release {SHADER_PACK_TAG} (skuza-oss/vodka): {}",
         errors.join("; ")
     )
 }
 
-/// The latest release's tag from where `releases/latest` redirects, with the shader zip and
-/// its checksums at their download URLs.
+/// The pinned release's tag from its page's address, with the shader zip and its checksums at
+/// their download URLs.
 fn og_release_from_page(client: &reqwest::blocking::Client) -> Result<OgRelease> {
-    let resp = client.get(OG_VODKA_LATEST_PAGE).send()?.error_for_status()?;
+    let resp = client.get(OG_VODKA_PINNED_PAGE).send()?.error_for_status()?;
     let tag = og_tag_from_url(resp.url().as_str())
         .ok_or_else(|| anyhow!("the release page did not lead to a tag ({})", resp.url()))?;
     let asset = |name: &str| OgAsset {
@@ -1519,13 +1525,27 @@ pub fn install_nr(root: &Path, mut on_progress: impl FnMut(&str, u64, Option<u64
     Ok(())
 }
 
-/// Checks the latest release on OG VODKA (`skuza-oss/vodka` on GitHub)
-/// and updates `root/shader-replace/` if a newer release is published or any
-/// local shader file is missing or modified.
-pub fn sync_latest_shaders(
+/// The pack in `root/shader-replace/` when it is [`SHADER_PACK_TAG`]'s with every file as that release has it.
+fn pinned_pack_in_place(root: &Path) -> Option<ShaderSyncOutcome> {
+    let manifest = read_shader_manifest(root)?;
+    (manifest.tag == SHADER_PACK_TAG && manifest_files_verified(&root.join("shader-replace"), &manifest)).then(|| {
+        ShaderSyncOutcome::UpToDate {
+            tag: manifest.tag,
+            count: manifest.files.len(),
+        }
+    })
+}
+
+/// Makes `root/shader-replace/` the pack of OG VODKA's release [`SHADER_PACK_TAG`]
+/// (`skuza-oss/vodka` on GitHub). One already in place, no file missing or modified, asks
+/// nothing of the network.
+pub fn sync_shader_pack(
     root: &Path,
     mut on_progress: impl FnMut(&str, u64, Option<u64>),
 ) -> Result<ShaderSyncOutcome> {
+    if let Some(in_place) = pinned_pack_in_place(root) {
+        return Ok(in_place);
+    }
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(10))
@@ -1536,12 +1556,16 @@ pub fn sync_latest_shaders(
         ))
         .build()?;
     on_progress(
-        "Checking latest OG VODKA shaders (skuza-oss/vodka)…",
+        "Checking the replacement shaders…",
         0,
         None,
     );
     let (release, source) = fetch_og_release(&client)?;
     let tag = release.tag_name.trim().to_owned();
+    ensure!(
+        tag == SHADER_PACK_TAG,
+        "OG VODKA's release {SHADER_PACK_TAG} ({source}) answered as {tag}"
+    );
     let zip_asset = release
         .assets
         .iter()
@@ -1928,8 +1952,50 @@ mod tests {
         assert!(!allowed_shader_url("https://evil.example/vodka-win64.zip"));
     }
 
+    /// The pack of the pinned release is left alone, without a look at the network; a file changed, one missing,
+    /// or another release's pack is not taken for it.
     #[test]
-    fn the_release_page_redirect_names_the_tag() {
+    fn only_the_pinned_packs_own_files_count_as_in_place() {
+        for url in [OG_VODKA_GITHUB_API, OG_VODKA_PINNED_PAGE] {
+            assert!(url.ends_with(&format!("/{SHADER_PACK_TAG}")), "{url}");
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert_eq!(pinned_pack_in_place(root), None);
+        let dir = root.join("shader-replace");
+        fs::create_dir(&dir).unwrap();
+        let name = "0123456789abcdef.compute.dxil";
+        fs::write(dir.join(name), b"abc").unwrap();
+        let mut manifest = ShaderManifest {
+            tag: SHADER_PACK_TAG.into(),
+            archive_sha256: "00".into(),
+            files: BTreeMap::from([(
+                name.to_owned(),
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_owned(),
+            )]),
+        };
+        write_shader_manifest(root, &manifest).unwrap();
+        let in_place = ShaderSyncOutcome::UpToDate {
+            tag: SHADER_PACK_TAG.into(),
+            count: 1,
+        };
+        assert_eq!(pinned_pack_in_place(root), Some(in_place.clone()));
+        assert_eq!(
+            sync_shader_pack(root, |message, _, _| panic!("{message}")).unwrap(),
+            in_place
+        );
+        fs::write(dir.join(name), b"abd").unwrap();
+        assert_eq!(pinned_pack_in_place(root), None);
+        fs::remove_file(dir.join(name)).unwrap();
+        assert_eq!(pinned_pack_in_place(root), None);
+        fs::write(dir.join(name), b"abc").unwrap();
+        manifest.tag = "v0.9.0".into();
+        write_shader_manifest(root, &manifest).unwrap();
+        assert_eq!(pinned_pack_in_place(root), None);
+    }
+
+    #[test]
+    fn the_release_pages_address_names_the_tag() {
         assert_eq!(
             og_tag_from_url("https://github.com/skuza-oss/vodka/releases/tag/v0.8.1").as_deref(),
             Some("v0.8.1")

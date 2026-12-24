@@ -361,6 +361,10 @@ pub(crate) struct Module {
     /// ([`Self::note_class_input`]): a check on the bits is integer code, which
     /// [`Self::strict_fp_insts`] does not see.
     class_inputs: Vec<V>,
+    /// Calls the host must compute as they are written, and the metadata that asks for it
+    /// ([`Self::keep_zero_sums`]).
+    precise: HashSet<u32>,
+    precise_md: Option<Md>,
 }
 
 impl Module {
@@ -2261,6 +2265,7 @@ impl Module {
             "dereferenceable_or_null",
         ]
         .into_iter()
+        .chain(self.precise_md.map(|_| "dx.precise"))
         .enumerate()
         {
             w.record_bytes(6, &[id as u64], kind.as_bytes());
@@ -2283,8 +2288,14 @@ impl Module {
         w.enter(FUNCTION_BLOCK, 4);
         w.record(1, &[layout.len() as u64]);
         let mut inst_id = base;
+        // (What the metadata of an instruction names it by: its place among all of them.)
+        let (mut place, mut precise) = (0u64, Vec::new());
         for b in layout.iter().map(|&b| &self.blocks[b]) {
             for &i in b.phis.iter().filter(|&&i| live[i as usize]).chain(&b.body) {
+                if self.precise.contains(&i) {
+                    precise.push(place);
+                }
+                place += 1;
                 let inst = &self.insts[i as usize];
                 let rel = |v: V| {
                     let a = abs(v);
@@ -2358,6 +2369,7 @@ impl Module {
                     inst_id += 1;
                 }
             }
+            place += 1;
             match b.term.expect("unterminated block") {
                 Term::Ret => w.record(10, &[]),
                 Term::Br(t) => w.record(11, &[target(t)]),
@@ -2367,6 +2379,15 @@ impl Module {
                     w.record(11, &[target(t), target(f), u64::from(inst_id - a)]);
                 }
             }
+        }
+        if let Some(md) = self.precise_md
+            && !precise.is_empty()
+        {
+            w.enter(METADATA_ATTACHMENT_BLOCK, 3);
+            for inst in precise {
+                w.record(11, &[inst, PRECISE_KIND, u64::from(md.0)]);
+            }
+            w.exit();
         }
         w.exit();
         w.exit();
@@ -2381,7 +2402,11 @@ const CONSTANTS_BLOCK: u64 = 11;
 const FUNCTION_BLOCK: u64 = 12;
 const VALUE_SYMTAB_BLOCK: u64 = 14;
 const METADATA_BLOCK: u64 = 15;
+const METADATA_ATTACHMENT_BLOCK: u64 = 16;
 const TYPE_BLOCK: u64 = 17;
+
+/// The metadata kind `dx.precise`, declared after the 14 LLVM 3.7 fixes.
+const PRECISE_KIND: u64 = 14;
 
 /// Calls `f` with every value `op` reads, in operand order.
 fn for_each_operand(op: &Op, mut f: impl FnMut(V)) {

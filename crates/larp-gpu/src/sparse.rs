@@ -57,6 +57,15 @@
 //! tier 2, where "writes to NULL mappings are discarded" and reads of them give zeros (a read
 //! rounded up past a piece's end may reach a chunk with no memory).
 //!
+//! **On the copy queue** ([`on_copies`], from tier 2): the mappings of every class, made and
+//! taken out, go to the copy queue instead, whose copies into the chunks run behind them there
+//! with no fence between two queues, and every host queue goes behind them as it does behind
+//! copies (`Host::tiles_send_on_copies`, which says what the way above costs). A chunk is
+//! mapped and unmapped by the one queue, in the order it was decided. The graphics and compute
+//! queues may be running lists sent earlier: none of them uses a chunk being mapped (it had no
+//! memory), nor one being unmapped: its last user went [`IDLE_US`] ago or more, and every flight
+//! that was in the air then has finished ([`send`]; of a buffer that ended, [`Ending`]).
+//!
 //! Lock order: [`SPARSE`] is taken under any of `crate::rt`'s locks (a span dropped with a
 //! structure's record, a range of the positions' pool, what a top level holds or what a heap
 //! slot shows, under the lock of what held it) and under `crate::pieces`' state (a piece's
@@ -73,11 +82,37 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use windows::core::Interface;
 
+use crate::hostqueue::{HostQueue, Tiles};
+
 /// D3D12's tile.
 const TILE: u64 = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES as u64;
 
 /// How long a mapped chunk stands with no user before it is unmapped, in microseconds.
 const IDLE_US: u64 = 2_000_000;
+
+/// Whether the mappings go to the copy queue (module comment): `LARP_TILES_ON_COPIES=0` puts
+/// them on the graphics queue.
+fn on_copies() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    TIER.load(Ordering::Relaxed) >= D3D12_TILED_RESOURCES_TIER_2.0
+        && *ON.get_or_init(|| {
+            let on = std::env::var("LARP_TILES_ON_COPIES").map_or(true, |v| v.trim() != "0");
+            tracing::info!(on, "tile mappings of reserved buffers on the copy queue (LARP_TILES_ON_COPIES)");
+            on
+        })
+}
+
+/// A buffer that ended with chunks mapped, by its id: retired where the mappings go to the copy
+/// queue, so that they are taken out once the flights in the air at its end have finished.
+struct Ending(u64);
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        let mut r = registry();
+        r.dead.push(self.0);
+        URGENT.store(true, Ordering::Release);
+    }
+}
 
 /// What a buffer is for, for the counts.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -159,13 +194,13 @@ struct Entry {
 }
 
 /// The buffers alive and the work for the next [`send`]: chunks taken (to be mapped), chunks
-/// whose last user went (by that time, oldest first; one used again since is passed over), and
-/// buffers ended with chunks mapped.
+/// whose last user went (by that time, oldest first, with the last submission started then; one
+/// used again since is passed over), and buffers ended with chunks mapped.
 struct Registry {
     buffers: BTreeMap<u64, Entry>,
     next: u64,
     to_map: BTreeSet<(u64, u32)>,
-    idle: VecDeque<(u64, u64, u32)>,
+    idle: VecDeque<(u64, u64, u32, u64)>,
     dead: Vec<u64>,
 }
 
@@ -361,6 +396,7 @@ impl Drop for Sparse {
     /// NULL at the next [`send`], and the buffer goes then. (No span of it is left: each holds
     /// it.)
     fn drop(&mut self) {
+        let later = on_copies();
         let ended = {
             let mut r = registry();
             let Some(entry) = r.buffers.get_mut(&self.id) else { return };
@@ -374,14 +410,18 @@ impl Drop for Sparse {
                 r.buffers.remove(&self.id).map(|e| e.resource)
             } else {
                 entry.dead = true;
-                r.dead.push(self.id);
-                URGENT.store(true, Ordering::Release);
+                if !later {
+                    r.dead.push(self.id);
+                    URGENT.store(true, Ordering::Release);
+                }
                 None
             }
         };
-        // (a submission running now may have used it)
-        if let Some(resource) = ended {
-            crate::host::retire(resource);
+        match ended {
+            // (a submission running now may have used it)
+            Some(resource) => crate::host::retire(resource),
+            None if later => crate::host::retire(Ending(self.id)),
+            None => {}
         }
     }
 }
@@ -414,8 +454,8 @@ fn release(r: &mut Registry, id: u64, first: u32, last: u32) {
         }
         if k.mapped {
             k.idle_at = Some(now);
-            idle.push_back((now, id, c));
-            if let Some(&(front_at, _, _)) = idle.front() {
+            idle.push_back((now, id, c, crate::host::started()));
+            if let Some(&(front_at, ..)) = idle.front() {
                 NEXT_IDLE_US.store(front_at.saturating_add(IDLE_US), Ordering::Release);
             }
         } else {
@@ -480,8 +520,12 @@ pub(crate) fn send(host: &crate::host::Host) {
             MAPPED[e.class as usize].fetch_add(1, Ordering::Relaxed);
             MAPS[e.class as usize].fetch_add(1, Ordering::Relaxed);
         }
-        while let Some(&(at, id, c)) = idle.front() {
-            if at + IDLE_US > now {
+        // On the copy queue an unmapping does not run behind the flights in the air: those that
+        // were when the last user went must have finished (a flight can be prepared for longer
+        // than the grace period).
+        let finished = if on_copies() { crate::host::finished() } else { u64::MAX };
+        while let Some(&(at, id, c, flight)) = idle.front() {
+            if at + IDLE_US > now || flight > finished {
                 break;
             }
             idle.pop_front();
@@ -514,18 +558,27 @@ pub(crate) fn send(host: &crate::host::Host) {
         }
         URGENT.store(!to_map.is_empty() || !dead.is_empty(), Ordering::Release);
         NEXT_IDLE_US.store(
-            idle.front().map_or(u64::MAX, |&(at, _, _)| at.saturating_add(IDLE_US)),
+            idle.front().map_or(u64::MAX, |&(at, ..)| at.saturating_add(IDLE_US)),
             Ordering::Release,
         );
     }
-    if !unmaps.is_empty() {
-        host.tiles_send(true, |queue| update(queue, &mut unmaps));
-    }
-    if !maps.is_empty() {
-        host.tiles_send(false, |queue| update(queue, &mut maps));
-    }
-    if geometry {
-        host.geometry_tiles_sent();
+    if on_copies() {
+        if !unmaps.is_empty() || !maps.is_empty() {
+            host.tiles_send_on_copies(|queue| {
+                update(queue, &mut unmaps);
+                update(queue, &mut maps);
+            });
+        }
+    } else {
+        if !unmaps.is_empty() {
+            host.tiles_send(true, |queue| update(queue, &mut unmaps));
+        }
+        if !maps.is_empty() {
+            host.tiles_send(false, |queue| update(queue, &mut maps));
+        }
+        if geometry {
+            host.geometry_tiles_sent();
+        }
     }
     // The buffers before their pieces: no buffer left maps a piece given back.
     if !back.is_empty() || !ended.is_empty() {
@@ -566,10 +619,11 @@ fn coalesce_runs(sorted: impl IntoIterator<Item = TileRun>) -> Vec<TileRun> {
 
 /// `ops` on `queue`: one `UpdateTileMappings` a buffer and heap (to NULL: a buffer),
 /// with contiguous tile runs coalesced into fewer regions/ranges.
-fn update(queue: &ID3D12CommandQueue, ops: &mut [Op]) {
+fn update(queue: &HostQueue, ops: &mut [Op]) {
     let group_key = |o: &Op| (o.resource.as_raw() as usize, o.heap.as_ref().map_or(0, |h| h.0.as_raw() as usize));
     ops.sort_by_key(|o| (group_key(o), o.tile));
     for group in ops.chunk_by(|a, b| group_key(a) == group_key(b)) {
+        crate::host::note_hitch_us(crate::host::HITCH_TILE_CALLS, 1);
         let runs = coalesce_runs(group.iter().map(|o| TileRun {
             tile: o.tile,
             tiles: o.tiles,
@@ -580,26 +634,18 @@ fn update(queue: &ID3D12CommandQueue, ops: &mut [Op]) {
         let sizes: Vec<D3D12_TILE_REGION_SIZE> =
             runs.iter().map(|r| D3D12_TILE_REGION_SIZE { NumTiles: r.tiles, UseBox: false.into(), ..Default::default() }).collect();
         let flag = if group[0].heap.is_some() { D3D12_TILE_RANGE_FLAG_NONE } else { D3D12_TILE_RANGE_FLAG_NULL };
-        let flags: Vec<D3D12_TILE_RANGE_FLAGS> = vec![flag; runs.len()];
-        let offsets: Vec<u32> = runs.iter().map(|r| r.heap_tile.unwrap_or(0)).collect();
-        let counts: Vec<u32> = runs.iter().map(|r| r.tiles).collect();
-        let n = runs.len() as u32;
-        // SAFETY: our queue, a live reserved buffer and heap; arrays of `n` each; the regions lie
-        // in the buffer and the heap ranges in the heap (pieces of it).
-        unsafe {
-            queue.UpdateTileMappings(
-                &group[0].resource,
-                n,
-                Some(coords.as_ptr()),
-                Some(sizes.as_ptr()),
-                group[0].heap.as_ref().map(|h| &h.0),
-                n,
-                Some(flags.as_ptr()),
-                Some(offsets.as_ptr()),
-                Some(counts.as_ptr()),
-                D3D12_TILE_MAPPING_FLAG_NONE,
-            );
-        }
+        let tiles = Tiles {
+            resource: group[0].resource.clone(),
+            heap: group[0].heap.as_ref().map(|h| h.0.clone()),
+            coords,
+            sizes,
+            flags: Some(vec![flag; runs.len()]),
+            offsets: runs.iter().map(|r| r.heap_tile.unwrap_or(0)).collect(),
+            counts: runs.iter().map(|r| r.tiles).collect(),
+        };
+        // SAFETY: a live reserved buffer and heap; the regions lie in the buffer and the heap
+        // ranges in the heap (pieces of it).
+        unsafe { queue.map_tiles(tiles) };
     }
 }
 
@@ -760,7 +806,93 @@ pub(crate) fn counts(class: Class) -> Counts {
 
 #[cfg(test)]
 mod tests {
-    use super::{TileRun, coalesce_runs};
+    use super::*;
+    use crate::host::wait_test_support::{wait_for_marker, with_submission};
+
+    /// Bytes put in a chunk behind its mapping, by the copy queue, are read by the graphics queue;
+    /// so are other bytes put there once the chunk was unmapped and mapped again to other memory,
+    /// while a chunk beside it keeps its own. A buffer that ends gives everything back.
+    #[test]
+    #[ignore = "requires an isolated D3D12 test process with graphics and copy queues"]
+    fn chunks_mapped_on_the_copy_queue_hold_what_is_copied_into_them() {
+        const CHUNK: u64 = 2 << 20;
+        let host = crate::host::host().expect("a D3D12 device");
+        assert!(tier(&host.device) >= D3D12_TILED_RESOURCES_TIER_2.0 && on_copies());
+        let buffer = |heap: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATES| {
+            let heap = D3D12_HEAP_PROPERTIES { Type: heap, ..Default::default() };
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: CHUNK * 4,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                ..Default::default()
+            };
+            let mut made: Option<ID3D12Resource> = None;
+            unsafe { host.device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut made) }.unwrap();
+            made.unwrap()
+        };
+        let words = |b: &ID3D12Resource| {
+            let mut at = std::ptr::null_mut();
+            unsafe { b.Map(0, None, Some(&mut at)) }.unwrap();
+            unsafe { std::slice::from_raw_parts_mut(at.cast::<u32>(), (CHUNK * 4 / 4) as usize) }
+        };
+        let up = buffer(D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+        let back = buffer(D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+        let (put, got) = (words(&up), words(&back));
+        let run = |kind: D3D12_COMMAND_LIST_TYPE, record: &dyn Fn(&ID3D12GraphicsCommandList)| {
+            let queue = unsafe { host.device.CreateCommandQueue::<ID3D12CommandQueue>(&D3D12_COMMAND_QUEUE_DESC { Type: kind, ..Default::default() }) }.unwrap();
+            let allocator: ID3D12CommandAllocator = unsafe { host.device.CreateCommandAllocator(kind) }.unwrap();
+            let list: ID3D12GraphicsCommandList = unsafe { host.device.CreateCommandList(0, kind, &allocator, None) }.unwrap();
+            record(&list);
+            let fence: ID3D12Fence = unsafe { host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
+            unsafe {
+                list.Close().unwrap();
+                queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
+                queue.Signal(&fence, 1).unwrap();
+            }
+            wait_for_marker(&fence, 1);
+        };
+        let send_now = || with_submission(host, || send(host));
+        let sparse = Sparse::new(CHUNK * 4, CHUNK, D3D12_RESOURCE_STATE_COMMON, Class::Geometry).unwrap();
+        let held = || HELD[Class::Geometry as usize].load(Ordering::Relaxed);
+        let before = held();
+        let fill = |chunk: u64, word: u32, put: &mut [u32]| {
+            put[(chunk * CHUNK / 4) as usize..][..(CHUNK / 4) as usize].fill(word);
+            run(D3D12_COMMAND_LIST_TYPE_COPY, &|l| unsafe {
+                l.CopyBufferRegion(sparse.resource(), chunk * CHUNK, &up, chunk * CHUNK, CHUNK)
+            });
+        };
+        let read = |chunk: u64, got: &[u32]| {
+            run(D3D12_COMMAND_LIST_TYPE_DIRECT, &|l| unsafe {
+                l.CopyBufferRegion(&back, chunk * CHUNK, sparse.resource(), chunk * CHUNK, CHUNK)
+            });
+            let seen = &got[(chunk * CHUNK / 4) as usize..][..(CHUNK / 4) as usize];
+            assert!(seen.iter().all(|w| *w == seen[0]));
+            seen[0]
+        };
+        let (a, b) = (sparse.span(0, 1).unwrap(), sparse.span(CHUNK, 1).unwrap());
+        send_now();
+        (fill(0, 0xA0, put), fill(1, 0xB0, put));
+        assert_eq!((read(0, got), read(1, got)), (0xA0, 0xB0));
+        // Chunk 0 idles until it is taken out, and is mapped again; chunk 1 stays.
+        drop(a);
+        std::thread::sleep(std::time::Duration::from_micros(IDLE_US + 100_000));
+        send_now();
+        assert_eq!(held() - before, CHUNK);
+        assert_eq!(read(0, got), 0, "a chunk taken out still shows its memory");
+        let _a = sparse.span(0, 1).unwrap();
+        send_now();
+        fill(0, 0xA1, put);
+        assert_eq!((read(0, got), read(1, got)), (0xA1, 0xB0));
+        // The end: retired, then taken out by the next send.
+        drop((_a, b, sparse));
+        send_now();
+        assert_eq!(held(), before);
+        unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
+    }
 
     #[test]
     fn coalesce_contiguous_mapped_and_null_runs() {

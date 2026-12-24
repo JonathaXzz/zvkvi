@@ -1568,6 +1568,49 @@ pub(crate) fn card_copy_after(list: &HostList, src: Option<&ID3D12Resource>, dst
     record_buffer_barriers(list, &barriers[..count]);
 }
 
+/// Records `copies`, which read each buffer of `sources` on `list` (any list of a submission's
+/// end), behind everything that may have written them, and lets later work follow the reads. A
+/// legacy UAV barrier orders no copy behind a shader's write: the copy could read what the buffer
+/// held before. From VODKA v0.9.2 (GPL-3.0-or-later).
+pub(crate) fn around_buffer_reads<'a>(
+    list: &ID3D12GraphicsCommandList,
+    sources: impl Iterator<Item = &'a ID3D12Resource>,
+    copies: impl FnOnce(),
+) {
+    let list7: ID3D12GraphicsCommandList7 = list
+        .cast()
+        .unwrap_or_else(|e| crate::host::fail(format_args!("a host list is no ID3D12GraphicsCommandList7 ({e})")));
+    let mut barriers: Vec<Buffer> = sources
+        .map(|source| Buffer {
+            sync: [SYNC_ALL, SYNC_COPY],
+            access: [ACCESS_COMMON, ACCESS_COPY_SOURCE],
+            resource: source.as_raw(),
+            offset: 0,
+            size: u64::MAX,
+        })
+        .collect();
+    let put = |barriers: &[Buffer]| {
+        if barriers.is_empty() {
+            return;
+        }
+        let group = D3D12_BARRIER_GROUP {
+            Type: D3D12_BARRIER_TYPE_BUFFER,
+            NumBarriers: barriers.len() as u32,
+            Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: barriers.as_ptr().cast() },
+        };
+        // SAFETY: an open list; `Buffer` has `D3D12_BUFFER_BARRIER`'s layout, the barriers outlive the
+        // call, and the caller holds the buffers they name.
+        unsafe { list7.Barrier(&[group]) };
+    };
+    put(&barriers);
+    copies();
+    for barrier in &mut barriers {
+        barrier.sync.reverse();
+        barrier.access.reverse();
+    }
+    put(&barriers);
+}
+
 /// Records the wait `wait` of the layer's own into `list`: its global
 /// barrier ([`Wait::global`]).
 pub(crate) fn wait(list: &HostList, wait: Wait) {
@@ -1820,6 +1863,10 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         });
         #[cfg(feature = "diagnostics")]
         stated(list, read);
+        if crate::shortsends::on() {
+            let syncs = read.kept.iter().map(|g| g.sync).chain(read.textures.iter().map(|t| t.sync));
+            syncs.for_each(|[before, after]| list.short.half(after & SYNC_SPLIT != 0, before & SYNC_SPLIT != 0));
+        }
         let mut invalidates_twin = false;
         for (texture, &(at, says)) in read.textures.iter().zip(&read.says) {
             list.stated(&read.copies[at], texture.sub, texture.layout[1], says);

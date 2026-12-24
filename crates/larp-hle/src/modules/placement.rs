@@ -343,6 +343,30 @@ fn bound_to() -> Option<usize> {
     *BOUND.get_or_init(|| if mode() == Mode::Fast { chosen() } else { None })
 }
 
+/// Logical processors the title's threads and the layer's frame threads may use: the
+/// better cores where they are bound to those, all of them otherwise.
+pub fn effective_frame_threads() -> usize {
+    bound_to()
+        .map(|m| m.count_ones() as usize)
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(8, |n| n.get()))
+}
+
+/// Physical cores behind [`effective_frame_threads`].
+pub(crate) fn physical_fast_cores() -> usize {
+    static CORES: OnceLock<usize> = OnceLock::new();
+    *CORES.get_or_init(|| {
+        let mask = bound_to().map_or(u64::MAX, |m| m as u64);
+        let physical = classed_cores()
+            .map_or(0, |cores| cores.iter().filter(|&&(_, core)| core & mask != 0).count());
+        physical_or_estimate(physical, effective_frame_threads())
+    })
+}
+
+fn physical_or_estimate(physical: usize, logical: usize) -> usize {
+    // Without topology, assume two SMT siblings rather than oversizing the DSP pool.
+    if physical == 0 { (logical / 2).max(1) } else { physical }
+}
+
 fn chosen() -> Option<usize> {
     let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
     let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
@@ -410,6 +434,120 @@ fn current_thread() -> *mut c_void {
 pub fn title_thread() {
     console_float_mode();
     bind(current_thread(), Side::Title);
+}
+
+// The sound's own threads. What follows down to `audio_thread` is VODKA 0.9.0's
+// (GPL-3.0-or-later), except for the workers' priority.
+
+/// Windows may run a thread it takes for unimportant on slower clocks; not this one.
+fn disable_thread_power_throttling(thread: *mut c_void) -> bool {
+    use windows_sys::Win32::System::Threading::{
+        SetThreadInformation, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE, ThreadPowerThrottling,
+    };
+    let keep = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    // SAFETY: the host borrows the thread handle and the typed state only for this call.
+    unsafe {
+        SetThreadInformation(thread, ThreadPowerThrottling, (&raw const keep).cast(), size_of_val(&keep) as u32) != 0
+    }
+}
+
+// The task handle must be reverted by the thread that registered it. Keeping
+// the raw pointer in the guard makes it neither Send nor Sync.
+pub(crate) struct ProAudio {
+    handle: *mut c_void,
+    revert: unsafe extern "system" fn(*mut c_void) -> i32,
+}
+
+impl Drop for ProAudio {
+    fn drop(&mut self) {
+        // SAFETY: this guard owns one successful registration on this thread.
+        unsafe { (self.revert)(self.handle) };
+    }
+}
+
+#[cfg(windows)]
+fn register_pro_audio() -> Option<ProAudio> {
+    type Set = unsafe extern "system" fn(*const u16, *mut u32) -> *mut c_void;
+    type Revert = unsafe extern "system" fn(*mut c_void) -> i32;
+    // Resolve both exports before acquiring anything. The host caches the DLL.
+    static AVRT: OnceLock<Option<(Set, Revert)>> = OnceLock::new();
+    let &(set, revert) = AVRT.get_or_init(|| {
+        let set = crate::host::function("avrt.dll", "AvSetMmThreadCharacteristicsW")?;
+        let revert = crate::host::function("avrt.dll", "AvRevertMmThreadCharacteristics")?;
+        // SAFETY: these are the documented signatures of the System32 exports.
+        Some(unsafe {
+            (std::mem::transmute::<usize, Set>(set), std::mem::transmute::<usize, Revert>(revert))
+        })
+    }).as_ref()?;
+    let mut index = 0;
+    // SAFETY: NUL-terminated task name and a writable task index.
+    let handle = unsafe { set(windows_sys::w!("Pro Audio"), &mut index) };
+    if handle.is_null() {
+        None
+    } else {
+        Some(ProAudio { handle, revert })
+    }
+}
+
+#[cfg(not(windows))]
+fn register_pro_audio() -> Option<ProAudio> {
+    None
+}
+
+/// Multimedia class scheduling for the Opus and convolution workers as well (the XMA
+/// decoder has its own switch): only when asked for (`LARP_AUDIO_MMCSS=1`), since a class
+/// thread that runs long is put behind all others for the rest of its period.
+pub(crate) fn audio_mmcss() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_AUDIO_MMCSS").is_ok_and(|value| {
+            let value = value.trim();
+            value == "1" || value.eq_ignore_ascii_case("on") || value.eq_ignore_ascii_case("true")
+        })
+    })
+}
+
+/// What the Opus and convolution workers run at. They stand in for units the console has in
+/// hardware, which a busy processor cannot delay; at `HIGHEST` they waited for their turn
+/// behind the title's own threads while a scene loads and every core is taken. With twelve
+/// logical processors or more they run as the title's mixer does, time critical: they work
+/// for a fraction of a millisecond at a time. Fewer, and `HIGHEST` stays.
+/// `LARP_AUDIO_WORKERS=highest` or `critical` chooses.
+pub(crate) fn audio_worker_priority() -> i32 {
+    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_TIME_CRITICAL};
+    if worker_time_critical(std::env::var("LARP_AUDIO_WORKERS").ok().as_deref(), effective_frame_threads()) {
+        THREAD_PRIORITY_TIME_CRITICAL
+    } else {
+        THREAD_PRIORITY_HIGHEST
+    }
+}
+
+fn worker_time_critical(asked: Option<&str>, logical: usize) -> bool {
+    match asked.map(str::trim) {
+        Some(asked) if asked.eq_ignore_ascii_case("critical") => true,
+        Some(asked) if asked.eq_ignore_ascii_case("highest") => false,
+        _ => logical >= 12,
+    }
+}
+
+/// Keep the returned guard for the whole worker loop. XMA can opt out of
+/// priority changes while keeping the console float mode.
+#[must_use]
+pub(crate) fn audio_thread(priority: Option<i32>, role: &'static str, mmcss: bool) -> Option<ProAudio> {
+    console_float_mode();
+    let priority = priority?;
+    let thread = current_thread();
+    let high_qos = disable_thread_power_throttling(thread);
+    // SAFETY: the pseudo-handle refers to this worker.
+    let raised = unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(thread, priority) != 0 };
+    let guard = if mmcss { register_pro_audio() } else { None };
+    tracing::info!(role, priority, raised, high_qos, mmcss = guard.is_some(), "audio: worker scheduling");
+    guard
 }
 
 /// MXCSR's flush-to-zero (results) and denormals-are-zero (inputs) bits.
@@ -676,9 +814,7 @@ fn title_priority_max() -> Option<i32> {
                 return Some(v.clamp(-2, 15));
             }
         }
-        let logical = bound_to()
-            .map(|m| m.count_ones() as usize)
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(8, |n| n.get()));
+        let logical = effective_frame_threads();
         if logical <= 12 {
             tracing::info!(
                 max_priority = 1,
@@ -706,7 +842,14 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> 
             _ => priority,
         }
     };
-    host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(thread, clamped)
+    let done = host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(thread, clamped);
+    if done != 0 && priority == THREAD_PRIORITY_TIME_CRITICAL {
+        // The title's sound threads are the ones it asks this for.
+        let high_qos = disable_thread_power_throttling(thread);
+        static SAID: OnceLock<()> = OnceLock::new();
+        SAID.get_or_init(|| tracing::info!(high_qos, "audio: time-critical title thread"));
+    }
+    done
 }
 
 /// Keeps Windows wake boosts active when the title tries to disable them.
@@ -745,6 +888,24 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::{CONSOLE_PROCESSORS, largest_cache_mask};
+
+    #[test]
+    fn the_sound_workers_are_time_critical_where_there_are_cores_for_it() {
+        assert!(super::worker_time_critical(None, 16));
+        assert!(super::worker_time_critical(None, 12));
+        assert!(!super::worker_time_critical(None, 8));
+        assert!(!super::worker_time_critical(Some(" Highest "), 32));
+        assert!(super::worker_time_critical(Some("critical"), 4));
+        assert!(super::worker_time_critical(Some("?"), 16));
+    }
+
+    #[test]
+    fn unknown_topology_estimates_smt_without_overriding_known_core_counts() {
+        assert_eq!(super::physical_or_estimate(0, 16), 8);
+        assert_eq!(super::physical_or_estimate(0, 1), 1);
+        assert_eq!(super::physical_or_estimate(0, 0), 1);
+        assert_eq!(super::physical_or_estimate(16, 16), 16);
+    }
 
     #[test]
     fn background_affinity_respects_classes_and_process_restrictions() {

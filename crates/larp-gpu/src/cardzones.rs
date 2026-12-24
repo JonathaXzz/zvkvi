@@ -196,10 +196,14 @@ struct Stamps {
 
 /// A place in a list where its work became another kind.
 struct Mark {
+    /// The kind of work, as [`mark`] is given it.
+    what: u64,
     scope: Option<&'static str>,
     name: Cow<'static, str>,
     /// Barrier calls recorded between it and the next one ([`waited`]).
     waits: u32,
+    /// Draws and dispatches between it and the next one.
+    works: u32,
 }
 
 #[derive(Default)]
@@ -232,6 +236,8 @@ pub(crate) struct OnList {
     key: AtomicU64,
     /// Barrier calls since the last mark ([`waited`]).
     waits: AtomicU32,
+    /// Draws and dispatches since the last mark, its own first one among them.
+    works: AtomicU32,
     marks: Mutex<Marks>,
 }
 
@@ -248,6 +254,7 @@ impl OnList {
         }
         self.key.store(0, Ordering::Relaxed);
         self.waits.store(0, Ordering::Relaxed);
+        self.works.store(0, Ordering::Relaxed);
         let mut m = self.marks();
         m.marks.clear();
         (m.on, m.closed, m.probed, m.missed) = (false, 0, false, 0);
@@ -290,9 +297,9 @@ fn stamps(count: u32) -> Option<Stamps> {
     Some(Stamps { heap: heap?, back: back?, at: at.cast(), count })
 }
 
-/// Before work of kind `what` (not 0) is recorded into `list`: a mark
-/// named by `name` if the last one was for another kind or under another
-/// phase of the title's.
+/// Before a draw or dispatch, or work of the layer's, of kind `what` (not 0)
+/// is recorded into `list`: a mark named by `name` if the last one was for
+/// another kind or under another phase of the title's.
 #[inline(always)]
 pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'static, str>) {
     if !on() {
@@ -308,13 +315,17 @@ pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'stati
     let scope = SCOPE.get();
     let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
     if last != key {
-        marked(&list.list, &list.zones, key, scope, name());
+        marked(&list.list, &list.zones, key, what, scope, name());
     }
+    // (One thread records a list.)
+    let works = &list.zones.works;
+    works.store(works.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
 }
 
 /// [`mark`] for work of the layer's own, by its name.
 #[inline(always)]
 pub(crate) fn own(list: &HostList, name: &'static str) {
+    list.short.own(name.as_ptr() as u64);
     mark(list, name.as_ptr() as u64, || Cow::Borrowed(name));
 }
 
@@ -333,6 +344,7 @@ fn marked(
     list: &ID3D12GraphicsCommandList,
     zones: &OnList,
     key: u64,
+    what: u64,
     scope: Option<&'static str>,
     name: Cow<'static, str>,
 ) {
@@ -357,16 +369,16 @@ fn marked(
         m.missed += 1;
         return;
     }
-    let waits = zones.waits.swap(0, Ordering::Relaxed);
+    let (waits, works) = (zones.waits.swap(0, Ordering::Relaxed), zones.works.swap(0, Ordering::Relaxed));
     if let Some(last) = m.marks.last_mut() {
-        last.waits = waits;
+        (last.waits, last.works) = (waits, works);
     }
     let at = m.marks.len() as u32;
     if let Some(stamps) = &m.stamps {
         // SAFETY: an open list and its own heap.
         unsafe { list.EndQuery(&stamps.heap, D3D12_QUERY_TYPE_TIMESTAMP, at) };
     }
-    m.marks.push(Mark { scope, name, waits: 0 });
+    m.marks.push(Mark { what, scope, name, waits: 0, works: 0 });
 }
 
 /// At the close of `list`, behind everything recorded into it: the last
@@ -385,9 +397,9 @@ fn close_on(list: &ID3D12GraphicsCommandList, zones: &OnList) {
     if !m.on || count == 0 {
         return;
     }
-    let waits = zones.waits.swap(0, Ordering::Relaxed);
+    let (waits, works) = (zones.waits.swap(0, Ordering::Relaxed), zones.works.swap(0, Ordering::Relaxed));
     if let Some(last) = m.marks.last_mut() {
-        last.waits = waits;
+        (last.waits, last.works) = (waits, works);
     }
     let Some(stamps) = &m.stamps else {
         return;
@@ -460,6 +472,7 @@ static SPARE: Mutex<Vec<Layer>> = Mutex::new(Vec::new());
 /// goes to the graphics queue at once, ahead of the submission's lists;
 /// else it runs among them. [`layer_close`] takes its last.
 pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'static str) {
+    crate::shortsends::layer(list, name.as_ptr() as u64);
     if !on() || !(times() || larp_tracy::connected() || crate::cardlook::taking()) {
         return;
     }
@@ -483,7 +496,7 @@ pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'stati
     (layer.list, layer.queue, layer.ahead, layer.prepended, layer.at) =
         (list.as_raw() as usize, crate::queues::GRAPHICS, ahead, false, None);
     layer.sent = Sending::default();
-    marked(list, &layer.zones, name.as_ptr() as u64 | 1, None, Cow::Borrowed(name));
+    marked(list, &layer.zones, name.as_ptr() as u64 | 1, name.as_ptr() as u64, None, Cow::Borrowed(name));
     LAYERS.with(|l| l.borrow_mut().push(layer));
 }
 
@@ -746,7 +759,13 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
             last: m.marks[m.marks.len() - 1].name.clone(),
         });
     } else {
-        crate::cardlook::landed(queue, m.frame, m.missed, m.marks.iter().map(|m| (m.name.as_ref(), m.waits)), &t[..m.closed]);
+        let marks = m.marks.iter().map(|m| crate::cardlook::Marked {
+            what: m.what,
+            name: &m.name,
+            waits: m.waits,
+            works: m.works,
+        });
+        crate::cardlook::landed(queue, m.frame, m.missed, marks, &t[..m.closed]);
     }
     if !larp_tracy::ON || !larp_tracy::connected() {
         return;

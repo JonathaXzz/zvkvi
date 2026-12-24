@@ -435,6 +435,8 @@ fn mark(api: Backend, frame: u64, kind: Kind) {
 /// The title's update thread is about to run a game tick: the driver's
 /// sleep, then the simulation of a new frame begins.
 pub fn tick_begin() {
+    // Our own delay, with frame generation, where neither of the others has one.
+    crate::ticklate::begin();
     // AMD's Anti-Lag 2 waits here too (on an AMD card, where Reflex has none).
     crate::antilag::tick();
     let Some(api) = api() else { return };
@@ -463,6 +465,7 @@ pub fn tick_begin() {
 
 /// The game tick [`tick_begin`] opened has returned.
 pub fn tick_end() {
+    crate::ticklate::end();
     let frame = TICK.swap(0, Relaxed);
     if frame != 0
         && let Some(api) = api()
@@ -475,6 +478,7 @@ pub fn tick_end() {
 /// for the render thread. Outside a tick (the title's start and end) and at
 /// a tick's second flip, nothing.
 pub fn frame_built() {
+    crate::ticklate::taken_over();
     let frame = TICK.load(Relaxed);
     if frame != 0 {
         if FLIPPED.swap(frame, Relaxed) != frame && BUILT.swap(frame, Relaxed) != 0 {

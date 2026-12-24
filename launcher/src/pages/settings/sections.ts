@@ -11,10 +11,12 @@ export type Group = [string, string[]]
 export const groups: Partial<Record<SettingsTab, Group[]>> = {
   graphics: [
     ['Preset', ['graphicsPreset', 'preset', 'console', 'graphicsApi']],
+    // ZvkVI: right under the presets, so nobody scrolls two screens to find them.
+    ['Lighting and reflections', ['giFineGrid', 'waterFullRes']],
     ['Image quality', ['upscaler', 'fsr_version', 'upscaler_mode', 'upscaler_sharpener', 'upscaler_sharpening', 'ray_reconstruction']],
-    ['Frame generation', ['frame_generation', 'frame_generator', 'useMfgUnlocker']],
+    ['Frame generation', ['frame_generation', 'frame_generator', 'hud_outside_generation', 'useMfgUnlocker']],
     ['Input delay', ['reflex', 'anti_lag', 'frame_warp']],
-    ['Detail', ['texture_detail', 'giFineGrid', 'draw_scale', 'crowd_density', 'traffic_density']],
+    ['Detail', ['texture_detail', 'anisotropic_filtering', 'draw_scale', 'crowd_density', 'traffic_density']],
     ['Effects', ['motion_blur', 'depth_of_field', 'vignette', 'aim_vignette', 'dark_edges', 'heat_haze']],
     ['Neural rendering', ['neural_rendering', 'neural_rendering_scale', 'neural_reuse', 'neuralModel', 'neural_style', 'neural_intensity', 'neural_local_structure', 'neural_local_tone', 'neural_auto_mask', 'neural_skin_structure', 'neuralReset']],
   ],
@@ -67,5 +69,5 @@ export function settingsSections(definitions: Iterable<Definition>, overrides: r
 // settings can also take effect when the game recreates its renderer.
 export const startOnly = new Set([
   'resolution', 'hdr', 'depth_of_field', 'vignette', 'aim_vignette', 'dark_edges',
-  'heat_haze', 'prompts',
+  'heat_haze', 'prompts', 'anisotropic_filtering',
 ])

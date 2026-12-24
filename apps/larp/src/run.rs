@@ -257,6 +257,16 @@ pub fn run(
     // The settings file before the hooks that read it.
     larp_hle::settings::load(larp_hle::runtime::title().settings_file());
     larp_loader::report_crashes();
+    // Two null objects of the title that end story missions (from VODKA v0.9.2). On unless 0. The handler only
+    // counts; the stall observer's thread asks for what to log.
+    if std::env::var("LARP_SCRIPT_GUARD").is_ok_and(|value| value.trim() == "0") {
+        tracing::info!("script guard off (LARP_SCRIPT_GUARD=0)");
+    } else if larp_loader::enable_script_guard(&hash, image.base()) {
+        larp_hle::modules::d3d12x::notices_from(larp_loader::script_guard_notice);
+        tracing::info!("script guard on: two faults of story missions do not end the game (LARP_SCRIPT_GUARD=0 off)");
+    } else {
+        tracing::info!("script guard off: not the title image it knows");
+    }
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();
     larp_hle::modules::kernel::save_pipelines_on_console_close();
@@ -270,6 +280,8 @@ pub fn run(
     bvh_builder(&image, &hash)?;
     crate::hooks::constant_uploads(&hash, image.base());
     crate::hooks::fence_wait(&hash, image.base());
+    crate::hooks::spatial_audio_init(&hash, image.base());
+    crate::hooks::audio_mix_unlock(&hash, image.base());
     crate::hooks::capacities(&hash, image.base());
     crate::pieces::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
@@ -294,6 +306,8 @@ pub fn run(
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
     crate::hooks::gi_lighting_grid(&hash, image.base());
+    crate::hooks::gi_ultra_ranges(&hash, image.base());
+    crate::hooks::water_full_resolution(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::turn_limit(&hash, image.base());
     crate::hooks::population(&hash, image.base());

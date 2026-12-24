@@ -290,6 +290,9 @@ fn build() -> &'static [u8; 32] {
         }
         let mut hash = blake3::Hasher::new();
         for source in larp_shader::sources().iter().copied().chain([include_str!("shader_cache.rs")]) {
+            //~ by program
+            let source = &*larp_shader::marked::shared(source);
+            //~ end
             hash_source_normalized(&mut hash, source);
         }
         hash.update(&limit.to_le_bytes());

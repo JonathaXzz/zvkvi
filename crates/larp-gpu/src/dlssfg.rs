@@ -266,7 +266,8 @@ pub fn ask(count: u32) -> u32 {
 
 /// Asks for a generator (1 DLSS, 2 FSR, 3 XeSS; `None`: the default, see
 /// [`auto_generator`]), from any thread at any time; taken at the title's
-/// next present (XeSS is picked up at startup by [`crate::xefg`]).
+/// next present, which makes the window's swap chain anew where the
+/// generator wants another (Intel's for XeSS, AMD's for FSR: `crate::host`).
 pub fn ask_generator(which: Option<u32>) {
     ASKED_GENERATOR.store(
         match which {
@@ -320,8 +321,15 @@ fn first_adapter_is_nvidia() -> bool {
     }
 }
 
-/// Multiplier (`2..=4`) requested via `settings.ini` when `frame_generator = xess`
-/// (`3`) and `frame_generation` is non-zero (`1..=3` generated frames), else `0`.
+/// What the settings ask for now, as they gave it: the generator (1 DLSS, 2 FSR, 3 XeSS, 0 the
+/// default) and the frames generated to each of the title's. For [`crate::xefg`], whose variable
+/// (`LARP_XESS_FG`) counts until the menu first changes one of the two.
+pub(crate) fn menu() -> (u32, u32) {
+    (ASKED_GENERATOR.load(Relaxed), ASKED.load(Relaxed))
+}
+
+/// Multiplier (`2..=6`) asked for in the settings when `frame_generator = xess`
+/// (`3`) and `frame_generation` is non-zero (`1..=5` generated frames), else `0`.
 pub(crate) fn asked_xess_multiplier() -> u32 {
     if ASKED_GENERATOR.load(Relaxed) != 3 {
         return 0;
@@ -340,9 +348,9 @@ pub fn status() -> String {
         };
         return match crate::xefg::status() {
             Some((version, shown)) => {
-                format!("Intel XeSS {version} {shown}x generates (2x, 3x, 4x, 6x or Off here, at once){cap_note}; these entries count in a run without it.")
+                format!("Intel XeSS {version} {shown}x generates (count and generator change at once){cap_note}.")
             }
-            None => format!("Intel XeSS frame generation is on (2x, 3x, 4x, 6x or Off here, at once){cap_note}, waiting for the upscaler's frames; these entries count in a run without it."),
+            None => format!("Intel XeSS frame generation is on (count and generator change at once){cap_note}, waiting for the upscaler's frames."),
         };
     }
     let asked = asked();
@@ -350,7 +358,7 @@ pub fn status() -> String {
         return String::new();
     }
     if ASKED_GENERATOR.load(Relaxed) == 3 {
-        return "Intel XeSS frame generation is not running (taken at startup: needs libxess_fg.dll and libxell.dll in xess\\ and frame generation on when the game starts).".to_owned();
+        return "Intel XeSS frame generation is not running (taken at the title's next present; needs libxess_fg.dll and libxell.dll in xess\\).".to_owned();
     }
     let (generator, most) = match offered() {
         Ok(found) => found,
@@ -400,8 +408,8 @@ fn asked() -> u32 {
 
 /// The generator asked for, and the count asked for within what it offers.
 /// For XeSS, 0 (FSR's, which turns the layer's generation off): that is
-/// Intel's swap chain (`crate::xefg`), taken at startup, and the layer's
-/// own generators never stand in for it.
+/// Intel's swap chain (`crate::xefg`), and the layer's own generators never
+/// stand in for it.
 fn wanted() -> (Generator, u32) {
     if ASKED_GENERATOR.load(Relaxed) == 3 {
         return (Generator::Fsr, 0);
@@ -411,6 +419,16 @@ fn wanted() -> (Generator, u32) {
         Some(Ok(most)) if can(generator) => (generator, asked().min(most_now(generator, *most))),
         _ => (generator, 0),
     }
+}
+
+/// FSR's frame generation is asked for where AMD's swap chain can present it
+/// (`crate::fsrfg::proxy_asked`, a FidelityFX runtime): the window's swap
+/// chain is then AMD's (`crate::host`). With generation off, or by another
+/// generator, AMD's would only stand between the title and the screen.
+pub(crate) fn fsr_proxy_wanted() -> bool {
+    crate::fsrfg::proxy_asked()
+        && crate::ffx::api().is_some()
+        && matches!(wanted(), (Generator::Fsr, 1..))
 }
 
 /// Whether DLSS Frame Generation through Streamline is currently requested.
@@ -875,17 +893,14 @@ pub(crate) struct XefgInputs {
     pub(crate) depth_inverted: bool,
     pub(crate) vectors_jittered: bool,
     pub(crate) vectors_at_output: bool,
-    pub(crate) camera: Option<([[f32; 4]; 4], [[f32; 4]; 4])>,
+    /// The frame's camera, where the title's record is the one of its dispatch.
+    pub(crate) view: Option<View>,
 }
 
 /// The inputs of the last frame submitted, taken. Our copies rest in [`INPUT_REST`] between lists.
 pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
     let i = held(&SUBMITTED).take()?;
-    let camera = i
-        .camera
-        .as_ref()
-        .and_then(|c| View::of(c, &i))
-        .map(|v| (single(&v.from_world), single(&v.to_clip)));
+    let view = i.camera.as_ref().and_then(|c| View::of(c, &i));
     Some(XefgInputs {
         depth: i.copies.depth.clone(),
         vectors: i.copies.vectors.clone(),
@@ -896,7 +911,7 @@ pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
         depth_inverted: i.depth_inverted,
         vectors_jittered: i.vectors_jittered,
         vectors_at_output: i.vectors_at_output,
-        camera,
+        view,
     })
 }
 
@@ -1031,8 +1046,14 @@ impl View {
     }
 
     /// Whether this camera is a cut from `earlier`'s ([`camera_cut`]).
-    fn discontinuity_from(&self, earlier: &View) -> bool {
+    pub(crate) fn discontinuity_from(&self, earlier: &View) -> bool {
         camera_cut(self.axes(), self.fov, earlier.axes(), earlier.fov)
+    }
+
+    /// World to camera and camera to clip space, without jitter, for Intel's
+    /// frame constants.
+    pub(crate) fn world_and_projection(&self) -> ([[f32; 4]; 4], [[f32; 4]; 4]) {
+        (single(&self.from_world), single(&self.to_clip))
     }
 }
 
@@ -2697,6 +2718,28 @@ pub(crate) fn before_resize() -> bool {
     p.earlier = None;
     p.reset_cadence();
     p.wait() || p.flip_queue.is_none()
+}
+
+/// The swap chain is about to be made anew (another frame generator was
+/// chosen in the menu, or generation turned on or off: Intel's, AMD's or the
+/// layer's own in place of the one there): nothing of ours names the old one
+/// after this. What was made for it goes once every list of ours has run; the
+/// next frame starts frame generation anew on the new one.
+/// From Pinga 1.4.4.
+pub(crate) fn before_new_swap_chain() {
+    before_resize();
+    let mut presenting = held(&PRESENTING);
+    if let Some(p) = presenting.as_mut() {
+        p.pause_fsr_proxy();
+        p.wait();
+        p.reap();
+    }
+    // The feature (configured onto the old swap chain, if AMD's) is destroyed
+    // here, with the rest of the presenting side.
+    *presenting = None;
+    forget_inputs();
+    GENERATED_EACH.store(0, Relaxed);
+    RUNNING.store(0, Relaxed);
 }
 
 /// Whether the steps between shown pictures start when the card has made

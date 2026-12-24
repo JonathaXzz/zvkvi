@@ -157,6 +157,7 @@ fn configured_play_and_balanced_have_distinct_environment_contracts() {
         weather_fix: true,
         rain_fix: true,
         gi_fine_grid: false,
+        water_full_res: true,
         gpu_crash_diagnostics: true,
         ds_input: PlayStationInput::Sdl,
         ds_triggers: false,
@@ -248,6 +249,7 @@ fn configured_play_and_balanced_have_distinct_environment_contracts() {
         ("LARP_RAIN_FIX", "1"),
         ("LARP_SUBRENDER_WORKERS", "5"),
         ("LARP_VSYNC", "1"),
+        ("LARP_WATER_FULL_RES", "1"),
         ("LARP_WEATHER_FIX", "1"),
     ]);
     assert_command(

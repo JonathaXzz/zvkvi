@@ -71,9 +71,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::{Acquire, 
 /// How deep the presents' queue is: the swap chain's buffers
 /// (`LARP_SWAP_BUFFERS`, or Streamline's when it owns the swap chain), and
 /// one more while frame generation holds a title picture back to generate
-/// from (AMD's FSR swap chain, or the layer's own generation).
+/// from (AMD's FSR swap chain, Intel's, or the layer's own generation).
 pub(crate) fn swap_buffers() -> u64 {
-    let generating = crate::fsrfg::proxy() || crate::dlssfg::running().is_some();
+    let generating =
+        crate::fsrfg::proxy() || crate::xefg::presents() || crate::dlssfg::running().is_some();
     u64::from(crate::host::swap_buffers()) + u64::from(generating)
 }
 

@@ -17,7 +17,7 @@ registerHooks({
     return next(specifier.startsWith('.') && !specifier.endsWith('.ts') ? specifier + '.ts' : specifier, context)
   },
 })
-const { settingsSections, startOnly, parents } = await import('../src/pages/settings/sections.ts')
+const { groups, settingsSections, startOnly, parents } = await import('../src/pages/settings/sections.ts')
 const { renderChoices } = await import('../src/ui.ts')
 const { highlighted, matchesTerms, searchAliases, searchTerms } = await import('../src/pages/settings/search.ts')
 const rust = path => readFileSync(new URL(path, import.meta.url), 'utf8')
@@ -166,6 +166,29 @@ test('search combines translated and source hints, keys, raw settings, and safel
   assert.equal(highlighted('A+B <b> a+b', searchTerms('a+b')), '<mark>A+B</mark> &lt;b&gt; <mark>a+b</mark>')
   assert.equal(highlighted('<script>', searchTerms('<')), '<mark>&lt;</mark>script&gt;')
   await setLanguage('en', null)
+})
+
+test('a search without accents finds accented rows and marks the accented letters', async () => {
+  globalThis.document = { documentElement: {} }
+  await setLanguage('pt-BR', null)
+  try {
+    for (const [query, key] of [['agua', 'waterFullRes'], ['reflexo nitido', 'waterFullRes'], ['Água', 'waterFullRes'],
+      ['grade fina', 'giFineGrid'], ['LUZ indireta', 'giFineGrid']]) {
+      assert.ok(matchesTerms(searchAliases(key), searchTerms(query)), query)
+    }
+    assert.equal(highlighted('Reflexo nítido na água', searchTerms('agua nitido')), 'Reflexo <mark>nítido</mark> na <mark>água</mark>')
+    assert.equal(highlighted('A\u0301gua <b>', searchTerms('ag')), '<mark>A\u0301g</mark>ua &lt;b&gt;')
+    assert.equal(highlighted('Iluminação', searchTerms('acao')), 'Ilumin<mark>ação</mark>')
+    assert.deepEqual(searchTerms(' \u0301 '), [])
+  } finally {
+    await setLanguage('en', null)
+  }
+})
+
+test('the lighting options come right under the graphics presets', () => {
+  const graphics = groups.graphics
+  assert.equal(graphics[0][0], 'Preset')
+  assert.deepEqual(graphics[1], ['Lighting and reflections', ['giFineGrid', 'waterFullRes']])
 })
 
 test('both DLSS 5 spellings find neural rendering and its resolution in every language', async () => {
@@ -621,7 +644,7 @@ test('frame generation disclaimers render in the right inspector instead of inli
 
   values.frame_generator = 'xess'
   s.showRow(makeRow())
-  assert.match(info.innerHTML, /Intel XeSS generates 2×–4×/)
+  assert.match(info.innerHTML, /Intel XeSS generates 2×–6×/)
 
   values.frame_generator = 'dlss'
   s.selectedFrameGenProvider = () => 'unlocker'

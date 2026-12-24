@@ -10,7 +10,7 @@
 //! source is copied beside the output. A file that fails, or is misnamed,
 //! fails the build.
 //!
-//! Those of [`GUARDED`] are built into the program instead (`src/guarded.rs`).
+//! Those of [`GUARDED`] and [`CORRECTED`] are built into the program instead (`src/guarded.rs`).
 //! They are compiled in `OUT_DIR`, never taken from `target/shader-replace/`:
 //! a downloaded pack there has the same names.
 //!
@@ -143,22 +143,37 @@ const GUARDED: [&str; 13] = [
     "f22a76fcb967ee59",
 ];
 
-/// Compiles [`GUARDED`] into `OUT_DIR`, several at a time, and writes the table that includes them.
+/// Replacements built into the program for a fault that they put right, all compute: the denoisers of the local
+/// lights' shadows, then the five programs that trace those shadows into their atlas (`src/guarded.rs`).
+const CORRECTED: [&str; 7] = [
+    "b1eb5db361c10621",
+    "c07823591d4c66c0",
+    "07c93bfb77fecebb",
+    "dbdbf36298727135",
+    "002e93a6cc2aa355",
+    "96ccb14ef981fd85",
+    "0e64f14fae060d04",
+];
+
+/// Compiles [`GUARDED`] and [`CORRECTED`] into `OUT_DIR`, several at a time, and writes the tables that include them.
 fn guarded() {
     let manifest = std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     let sources = PathBuf::from(manifest).join("..").join("..").join("shaders").join("replace");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     let dxc = dxc();
+    let mut include = None;
+    newest_include(&sources, &mut include);
     let jobs = std::env::var("NUM_JOBS").ok().and_then(|n| n.parse().ok()).unwrap_or(1usize).clamp(1, GUARDED.len());
+    let all: Vec<&str> = GUARDED.into_iter().chain(CORRECTED).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let failed = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|s| {
         for _ in 0..jobs {
             s.spawn(|| {
-                while let Some(hash) = GUARDED.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                while let Some(hash) = all.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
                     let from = sources.join(format!("{hash}.compute.hlsl"));
                     let to = out.join(format!("{hash}.compute.dxil"));
-                    if modified(&to).is_some_and(|made| Some(made) >= modified(&from)) {
+                    if modified(&to).is_some_and(|made| Some(made) >= modified(&from) && Some(made) >= include) {
                         continue;
                     }
                     if let Err(e) = compile(&dxc, &from, &to, "cs_6_6") {
@@ -170,13 +185,22 @@ fn guarded() {
     });
     let failed = failed.into_inner().unwrap();
     assert!(failed.is_empty(), "built-in replacement shaders:\n{}", failed.join("\n"));
-    let mut table = String::from("const GUARDED: &[(&str, &[u8], &str)] = &[\n");
-    for hash in GUARDED {
-        let dxil = out.join(format!("{hash}.compute.dxil"));
-        let views = sources.join(format!("{hash}.compute.views"));
-        table += &format!("    (\"{hash}.compute\", include_bytes!({dxil:?}), include_str!({views:?})),\n");
+    let mut table = String::new();
+    for (name, hashes) in [("GUARDED", &GUARDED[..]), ("CORRECTED", &CORRECTED[..])] {
+        table += &format!("const {name}: &[(&str, &[u8], &str, &str)] = &[\n");
+        for hash in hashes {
+            let dxil = out.join(format!("{hash}.compute.dxil"));
+            let beside = |kind: &str| {
+                let text = sources.join(format!("{hash}.compute.{kind}"));
+                if text.is_file() { format!("include_str!({text:?})") } else { "\"\"".to_owned() }
+            };
+            // One without a `.views` file declares no structures; one without
+            // an `.interface` file has its interface from the translation.
+            let (views, interface) = (beside("views"), beside("interface"));
+            table += &format!("    (\"{hash}.compute\", include_bytes!({dxil:?}), {views}, {interface}),\n");
+        }
+        table += "];\n";
     }
-    table += "];\n";
     std::fs::write(out.join("guarded.rs"), table).expect("write guarded.rs");
 }
 
@@ -222,7 +246,7 @@ fn replacements() {
             failed.push(format!("{}: not named <16 hex digits>.<compute|pixel|vertex|mesh>.{kind}", path.display()));
             continue;
         };
-        if GUARDED.iter().any(|hash| name.strip_prefix(hash) == Some(".compute")) {
+        if GUARDED.iter().chain(&CORRECTED).any(|hash| name.strip_prefix(hash) == Some(".compute")) {
             continue;
         }
         let from = modified(path);

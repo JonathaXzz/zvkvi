@@ -61,6 +61,11 @@ export const settingCopy: Record<string, SettingCopy> = {
     description:
       'Which technology generates the frames. DLSS needs an RTX GPU. FSR and XeSS run on most GPUs.',
   },
+  hud_outside_generation: {
+    label: 'Keep the HUD out of generated frames',
+    description:
+      'On, only the game is generated: the map, icons and text stay sharp, without trails, and move with the game’s own frames. Off, the HUD is generated too: it moves more smoothly but can blur and bend. Used by XeSS. FSR and DLSS always keep the HUD out.',
+  },
   useMfgUnlocker: {
     label: 'Unlock frame generation',
     description:
@@ -88,6 +93,11 @@ export const settingCopy: Record<string, SettingCopy> = {
     label: 'Texture quality',
     description: 'Lower this if you run out of VRAM. Each step halves texture resolution.',
     impact: { VRAM: 3 },
+  },
+  anisotropic_filtering: {
+    label: 'Anisotropic filtering',
+    description: 'Keeps roads, ground and walls sharp when you see them at a flat angle. 16× is the sharpest. The next start after a change takes longer.',
+    impact: { GPU: 1 },
   },
   draw_scale: {
     label: 'Draw distance',
@@ -293,6 +303,11 @@ export const settingCopy: Record<string, SettingCopy> = {
     label: 'Fine-grid indirect light (GI)',
     description:
       "Low, medium and high global illumination use ultra's lighting grid, so rooms lit through windows have no blotches crawling over the walls. Costs a little GPU. Takes effect at the next start.",
+  },
+  waterFullRes: {
+    label: 'Sharp water reflections',
+    description:
+      'Traces the reflections on water at full resolution instead of half, with global illumination at medium or high. Uses more GPU while water is on screen, and a little more VRAM. Takes effect at the next start.',
   },
   rain_fix: {
     label: 'Rain fix override (F10)',

@@ -366,6 +366,18 @@ test('Frame Warp works with DLSS or Auto Frame Generation on NVIDIA regardless o
   }
 })
 
+test('the HUD choice is for XeSS while it generates frames', () => {
+  for (const [gpu, frame_generator, frame_generation, disabled] of [
+    [amd, 'xess', '6x', false], [amd, 'default', '2x', false], [amd, 'fsr', '2x', true], [amd, 'xess', 'off', true],
+    [nvidia, 'xess', '4x', false], [nvidia, 'dlss', '2x', true], [nvidia, 'default', '2x', true],
+  ]) {
+    const app = launcher(gpu, { upscaler: 'fsr', frame_generator, frame_generation })
+    app.config = { launch: {} }
+    assert.equal(app.getFieldDimState('hud_outside_generation').disabled, disabled, frame_generator + ' ' + frame_generation)
+  }
+  assert.equal(titleSwitchOff.hud_outside_generation, 'off')
+})
+
 test('FSR and XeSS block Frame Warp only while generating frames and allow clearing a saved conflict', () => {
   for (const frame_generator of ['fsr', 'xess']) {
     const saved = launcher(nvidia, { upscaler: 'dlss', frame_generator, frame_generation: '2x', frame_warp: 'on' })

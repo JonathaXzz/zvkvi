@@ -139,7 +139,11 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
         ),
         "frame_generator" => (
             "Gerador de quadros",
-            "O que gera os quadros extras: NVIDIA DLSS (RTX 40/50 ou MFG-Unlocker), AMD FSR (2x em qualquer placa) ou Intel XeSS (2x a 4x em NVIDIA/AMD, 6x experimental; vale ao reiniciar).",
+            "O que gera os quadros extras: NVIDIA DLSS (RTX 40/50 ou MFG-Unlocker), AMD FSR (2x em qualquer placa) ou Intel XeSS (2x a 4x em NVIDIA/AMD, 6x experimental). A troca vale na hora, com uma pausa curta.",
+        ),
+        "hud_outside_generation" => (
+            "HUD fora do gerador",
+            "Ligado: só o jogo é gerado; mapa, ícones e textos ficam nítidos, sem rastro, e andam no ritmo dos quadros reais. Desligado: o HUD é gerado junto; anda mais liso, mas pode borrar e entortar. Vale na hora, no XeSS; FSR e DLSS já deixam o HUD de fora.",
         ),
         "reflex" => (
             "NVIDIA Reflex",
@@ -160,6 +164,10 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
         "texture_detail" => (
             "Qualidade das texturas",
             "Baixe isto primeiro se faltar VRAM. Cada passo para baixo corta pela metade a resolução das texturas carregadas.",
+        ),
+        "anisotropic_filtering" => (
+            "Filtragem anisotrópica",
+            "Deixa ruas, chão e paredes nítidos quando vistos de lado. O jogo mistura 2x a 8x; 16x é o mais nítido. Depois de mudar, a próxima abertura demora mais.",
         ),
         "depth_of_field" => (
             "Profundidade de campo",

@@ -397,6 +397,14 @@ impl Pending {
         }
     }
 
+    /// One whose host pipeline is `host`.
+    #[cfg(test)]
+    pub(crate) fn made_already(host: HostPipeline) -> Pending {
+        let pending = Pending::new(Vec::new(), None);
+        assert!(pending.made.set(Some(host)).is_ok());
+        pending
+    }
+
     fn preload_tier(&self) -> u8 {
         self.preload_tier.load(Ordering::Relaxed)
     }
@@ -823,9 +831,11 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             // the in-world workers gets to it (the car appeared a few frames
             // late, in front of the player). [`geometry_budget_left`] keeps
             // a frame's share of these small; it goes first as it is two
-            // atomics, and the blob lookup takes locks.
+            // atomics, and the blob lookup takes locks. One a worker has
+            // already is waited for within the share only: how far along it
+            // is, nobody knows.
             let started = Instant::now();
-            wait_for(p, frame);
+            wait_for_geometry(p, frame);
             GEOMETRY_SPENT_US.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
     } else {
@@ -863,6 +873,22 @@ fn geometry_wait_us() -> u64 {
         tracing::info!(ms, "pipelines: world geometry made from its blob on the drawing thread, per frame (ZVKVI_GEOMETRY_WAIT_MS)");
         ms * 1000
     })
+}
+
+/// Makes `p` here from its blob, or waits for the worker that has it for as long as the
+/// frame's share lasts ([`geometry_wait_us`]); its draws are dropped past that, and come with
+/// a later frame.
+fn wait_for_geometry(p: &Arc<Pending>, frame: u64) {
+    let started = Instant::now();
+    if claim(p) {
+        let _noted = crate::stall::doing(crate::stall::Doing::PipelineMake, frame);
+        make_here(p);
+    } else {
+        let left = geometry_wait_us().saturating_sub(GEOMETRY_SPENT_US.load(Ordering::Relaxed));
+        let _noted = crate::stall::doing(crate::stall::Doing::PipelineWait, frame);
+        until_made(p, Duration::from_micros(left));
+    }
+    crate::host::note_hitch_us(crate::host::HITCH_PSO_WAIT, started.elapsed().as_micros() as u64);
 }
 
 fn geometry_budget_left(frame: u64) -> bool {

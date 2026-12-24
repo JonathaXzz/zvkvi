@@ -188,6 +188,9 @@ pub struct LaunchOptions {
     /// ZvkVI, from Pinga 1.4.7: global illumination low/medium/high with ultra's lighting grid
     /// (`LARP_GI_FINE_GRID`): no blotches of indirect light crawling in interiors.
     pub gi_fine_grid: bool,
+    /// ZvkVI: the ray-traced reflections of water at the screen's resolution, not half
+    /// (`LARP_WATER_FULL_RES`).
+    pub water_full_res: bool,
     pub gpu_crash_diagnostics: bool,
     #[serde(flatten, with = "ds_input")]
     pub ds_input: PlayStationInput,
@@ -306,6 +309,7 @@ impl Default for LaunchOptions {
             weather_fix: false,
             rain_fix: false,
             gi_fine_grid: true,
+            water_full_res: false,
             gpu_crash_diagnostics: false,
             ds_input: PlayStationInput::Auto,
             ds_triggers: true,

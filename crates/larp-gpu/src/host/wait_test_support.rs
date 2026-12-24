@@ -7,7 +7,7 @@ pub(crate) struct QueueGate(ID3D12Fence, Sender<()>);
 
 impl QueueGate {
     pub(crate) fn new(host: &Host, queue: usize, timeout: Duration) -> Self {
-        Self::on_queue(host, &host.queues[queue], timeout)
+        Self::on_queue(host, host.queues[queue].raw(), timeout)
     }
 
     fn on_queue(host: &Host, queue: &ID3D12CommandQueue, timeout: Duration) -> Self {
@@ -73,7 +73,7 @@ fn sparse_unmap_waits_for_pending_copies() {
     let host = host().expect("a D3D12 device with enhanced barriers");
     println!("D3D12 adapter: {}", adapter_name(host));
     let _submission = host.submitted.lock().unwrap();
-    let gate = QueueGate::on_queue(host, &host.copy_queue, Duration::from_secs(5));
+    let gate = QueueGate::on_queue(host, host.copy_queue.raw(), Duration::from_secs(5));
     let progress: ID3D12Fence =
         unsafe { host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
 
@@ -82,9 +82,7 @@ fn sparse_unmap_waits_for_pending_copies() {
     host.signal_copies();
     let pending = host.copy_sent.load(Ordering::Acquire);
 
-    host.tiles_send(false, |graphics| {
-        unsafe { graphics.Signal(&progress, 1) }.unwrap()
-    });
+    host.tiles_send(false, |graphics| graphics.signal(&progress, 1).unwrap());
     wait_for_marker(&progress, 1);
     assert!(gate.is_closed(), "a new mapping waited for the copy queue");
 
@@ -94,7 +92,7 @@ fn sparse_unmap_waits_for_pending_copies() {
             pending,
             "the unmap reached the graphics queue before the copy wait"
         );
-        unsafe { graphics.Signal(&progress, 2) }.unwrap();
+        graphics.signal(&progress, 2).unwrap();
     });
     assert!(unsafe { host.copy_fence.GetCompletedValue() } < pending);
     assert_eq!(unsafe { progress.GetCompletedValue() }, 1);
@@ -104,7 +102,43 @@ fn sparse_unmap_waits_for_pending_copies() {
     assert!(unsafe { host.copy_fence.GetCompletedValue() } >= pending);
 }
 
-fn wait_for_marker(fence: &ID3D12Fence, value: u64) {
+#[test]
+#[ignore = "requires a D3D12 adapter with graphics and copy queues"]
+fn mappings_on_the_copy_queue_do_not_wait_for_the_graphics_queue() {
+    let host = host().expect("a D3D12 device with enhanced barriers");
+    println!("D3D12 adapter: {}", adapter_name(host));
+    let _submission = host.submitted.lock().unwrap_or_else(|e| e.into_inner());
+    // The graphics queue is busy with frames sent before.
+    let gate = QueueGate::new(host, crate::queues::GRAPHICS, Duration::from_secs(5));
+    let progress: ID3D12Fence =
+        unsafe { host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
+
+    host.tiles_send_on_copies(|copies| copies.signal(&progress, 1).unwrap());
+    let mapped = host.copy_sent.load(Ordering::Acquire);
+    assert_eq!(
+        host.copy_waited.lock().unwrap()[crate::queues::GRAPHICS],
+        mapped,
+        "what the graphics queue is sent next does not go behind the mapping"
+    );
+    wait_for_marker(&progress, 1);
+    // A copy into what was mapped runs right behind it, and is through too.
+    COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
+    host.signal_copies();
+    wait_for_marker(&host.copy_fence, mapped + 1);
+    assert!(gate.is_closed(), "the mapping or the copy waited for the graphics queue");
+    drop(gate);
+}
+
+/// `sends` under the submission lock, as a submission makes them; back once
+/// the copy queue is through with them.
+pub(crate) fn with_submission(host: &Host, sends: impl FnOnce()) {
+    let _submission = host.submitted.lock().unwrap_or_else(|e| e.into_inner());
+    sends();
+    host.signal_copies();
+    wait_for_marker(&host.copy_fence, host.copy_sent.load(Ordering::Acquire));
+}
+
+pub(crate) fn wait_for_marker(fence: &ID3D12Fence, value: u64) {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
         let completed = unsafe { fence.GetCompletedValue() };
@@ -124,14 +158,14 @@ fn wait_for_marker(fence: &ID3D12Fence, value: u64) {
     }
 }
 
-fn finish_constant_copies(host: &Host, list: &HostList, queue: usize) {
+pub(crate) fn finish_constant_copies(host: &Host, list: &HostList, queue: usize) {
     list.close();
     let fence: ID3D12Fence = unsafe { host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
     // SAFETY: the list is closed and the caller holds its resources through the wait.
     unsafe {
-        host.queues[queue].ExecuteCommandLists(&[Some(list.list.cast().unwrap())]);
-        host.queues[queue].Signal(&fence, 1).unwrap();
+        host.queues[queue].execute(&[Some(list.list.cast().unwrap())]);
     }
+    host.queues[queue].signal(&fence, 1).unwrap();
     wait_for_marker(&fence, 1);
     unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
 }

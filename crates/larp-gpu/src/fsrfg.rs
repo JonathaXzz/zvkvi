@@ -377,14 +377,38 @@ fn generation_fixed_off(var: Option<&str>) -> bool {
     var.map(str::trim).is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off"))
 }
 
-/// The context of AMD's swap chain, once [`wrap`] made it (0: none). Kept
-/// for the run: it owns the swap chain the layer presents to.
+/// The context of AMD's swap chain, once [`wrap`] made it (0: none). It
+/// owns the swap chain the layer presents to, until [`unwrap_gone`].
 static SWAP_CONTEXT: AtomicUsize = AtomicUsize::new(0);
 
 /// Whether the layer's swap chain is AMD's: FSR frame generation is then
 /// given to it rather than generated and paced by the layer.
 pub(crate) fn proxy() -> bool {
     SWAP_CONTEXT.load(Relaxed) != 0
+}
+
+/// AMD's swap chain goes, as another generator (or none) was chosen in the
+/// menu and `crate::host` makes the swap chain anew. Called once the layer
+/// holds no reference of its own to it and its frame generation context is
+/// gone: what it still shows is waited for, then its context is destroyed,
+/// which lets the window's swap chain go. From Pinga 1.4.4.
+pub(crate) fn unwrap_gone() {
+    if !proxy() {
+        return;
+    }
+    if let Err(result) = wait_for_presents() {
+        tracing::warn!(result, "FSR frame generation: AMD's presents could not be drained before its swap chain goes");
+    }
+    set_interface(None);
+    let mut handle = SWAP_CONTEXT.swap(0, Relaxed) as ffx::Context;
+    let Some(api) = ffx::api() else { return };
+    // SAFETY: the swap chain context [`wrap`] made, used by nothing after this.
+    let result = unsafe { (api.destroy)(&mut handle, std::ptr::null()) };
+    if result == OK {
+        tracing::info!("FSR frame generation: AMD's swap chain is gone");
+    } else {
+        tracing::warn!(result, "FSR frame generation: AMD's swap chain context could not be destroyed");
+    }
 }
 
 /// Hands `swap_chain`, presenting on `queue`, to AMD's frame generation swap chain when it
@@ -486,7 +510,11 @@ fn wait_for_presents() -> Result<(), u32> {
     let mut swap = SWAP_CONTEXT.load(Relaxed) as ffx::Context;
     let Some(api) = ffx::api() else { return Err(ffx::ERROR) };
     let wait = WaitForPresents { header: Header::new(ffx::DISPATCH_FGSWAPCHAIN_WAIT_FOR_PRESENTS_DX12) };
-    // SAFETY: the swap chain context is kept for the run.
+    if swap.is_null() {
+        // No swap chain of AMD's (or no longer): nothing of it is shown.
+        return Ok(());
+    }
+    // SAFETY: the swap chain context, live until [`unwrap_gone`] on this same thread.
     let result = unsafe { (api.dispatch)(&mut swap, &wait.header) };
     if result == OK { Ok(()) } else { Err(result) }
 }

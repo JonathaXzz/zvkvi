@@ -121,7 +121,9 @@ const LATER_BLOCKED: usize = 17;
 const UNMATCHED: usize = 18;
 const ORDER_BAD: usize = 19;
 const DEP_UNSENT: usize = 20;
-const N: usize = 21;
+/// Otherwise splittable calls kept whole for a texture readback.
+const CUT_READBACK: usize = 21;
+const N: usize = 22;
 
 static TOTAL: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
 static FIRST_FRAME: AtomicU64 = AtomicU64::new(0);
@@ -178,11 +180,18 @@ struct Summary {
 /// to the card is counted among the writes: copies that meet the flights'
 /// writes, and the bytes other copies' flights write under a refresh (a
 /// refresh followed by card copies closes them as that copy's writes).
-fn summary(hosts: &[&super::HostList], line: Option<(&[(usize, usize)], &[(usize, usize, usize)])>) -> Summary {
+/// The textures it moved into a write state go to `textures`, by the title's resource.
+fn summary(
+    hosts: &[&super::HostList],
+    line: Option<(&[(usize, usize)], &[(usize, usize, usize)])>,
+    textures: &mut Vec<usize>,
+) -> Summary {
     use super::Step;
     let mut s = Summary::default();
     for h in hosts {
         let d = h.deferred();
+        // (`HostList::wrote` would lock again and clone every host texture.)
+        textures.extend(d.wrote.keys().copied());
         s.weight += 1;
         for step in &d.copies {
             s.weight += 1;
@@ -295,6 +304,9 @@ fn rest_reason(p: &Prefix, rest: &[Summary]) -> Option<usize> {
 /// list its host lists' count.
 struct Plan {
     bounds: Vec<usize>,
+    /// It could be cut, but the title reads a texture it writes without waiting for the card: the
+    /// call goes whole, with the submission lock held from this check to the send.
+    whole: bool,
     hosts: Vec<usize>,
     summaries: Vec<Summary>,
 }
@@ -339,7 +351,7 @@ fn plan_with(lists: &[This], threshold: u64) -> Plan {
     let mut seen = super::FastSet::<This>::default();
     if lists.iter().copied().filter(|list| !list.is_null()).any(|list| !seen.insert(list)) {
         add(CUT_TWICE, 1);
-        return Plan { bounds: vec![0, n], hosts: Vec::new(), summaries: Vec::new() };
+        return Plan { bounds: vec![0, n], whole: false, hosts: Vec::new(), summaries: Vec::new() };
     }
     let hosts: Vec<Vec<&super::HostList>> = lists.iter().map(|&l| crate::list::host_lists_of(l)).collect();
     let counts: Vec<usize> = hosts.iter().map(Vec::len).collect();
@@ -347,15 +359,24 @@ fn plan_with(lists: &[This], threshold: u64) -> Plan {
         let line = super::line();
         (line.written.clone(), line.by_copy.clone())
     };
+    let mut textures = Vec::new();
     let sums: Vec<Summary> = lists.iter().zip(&hosts).map(|(&list, hosts)| {
-        let mut summary = summary(hosts, Some((&written, &by_copy)));
+        let mut summary = summary(hosts, Some((&written, &by_copy)), &mut textures);
         // Keep setup syncs in the first group because they order the whole
         // submission behind earlier work on the other queue.
         summary.run |= crate::list::has_setup_sync(list);
         summary
     }).collect();
     let bounds = cut_bounds_with(&sums, parts(), threshold);
-    Plan { bounds, hosts: counts, summaries: sums }
+    // CUWF, vodka #1048 (from VODKA v0.9.0-rc.4): the title reads the exposure's targets without
+    // waiting for the card. Their copies stay behind the whole call, as with the switch off: behind
+    // its first part they would land a part early. The last step of the planning, with no lock of the
+    // lists' or the line's held.
+    let whole = bounds.len() > 2 && crate::copyback::buffers::will_copy(&textures);
+    if whole {
+        add(CUT_READBACK, 1);
+    }
+    Plan { bounds: if whole { vec![0, n] } else { bounds }, whole, hosts: counts, summaries: sums }
 }
 
 #[cfg(test)]
@@ -464,6 +485,13 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
     let plan = plan_with(lists, threshold);
     add(PLAN_US, planning.elapsed().as_micros() as u64);
     let groups = plan.bounds.len() - 1;
+    if plan.whole {
+        // `false` would let both locks go: a signal could pass this call, or another call take the copy
+        // it owes.
+        let (taken, order) = crate::list::detach(lists);
+        drop(host.execute_late_group(taken, order, queue, [0; 2], submitted));
+        return true;
+    }
     if groups == 1 {
         return false;
     }
@@ -683,7 +711,7 @@ fn say(d: &[u64; N], frames: f64, when: &str) {
          groups_per_frame={:.2} sent_early_per_frame={:.2} ms_gained_per_frame={:.2} ({}) \
          outside_steps_ms_per_submission={outside:.3} submissions={} plan_check_ms_per_frame={:.3} \
          later_groups_waited_for_flights={} unmatched={}; cut-offs: named_twice={} run={} title_write={} read_refresh={} \
-         read_fill={} read_host={} read_copy={} targets_missed={}; must be zero: order_violations={} \
+         read_fill={} read_host={} read_copy={} targets_missed={} readback={}; must be zero: order_violations={} \
          sent_with_unsent_dependency={}",
         name(mode()),
         d[CALLS],
@@ -709,6 +737,7 @@ fn say(d: &[u64; N], frames: f64, when: &str) {
         d[CUT_READ_HOST],
         d[CUT_READ_COPY],
         d[MISSED],
+        d[CUT_READBACK],
         d[ORDER_BAD],
         d[DEP_UNSENT],
     );
@@ -731,7 +760,8 @@ mod tests {
     fn duplicate_title_lists_keep_their_single_submission() {
         // The duplicate guard returns before the title lists are inspected.
         let list: This = std::ptr::dangling();
-        assert_eq!(plan(&[list, list]).bounds, [0, 2]);
+        let plan = plan(&[list, list]);
+        assert_eq!((plan.bounds, plan.whole), (vec![0, 2], false));
     }
 
     #[test]

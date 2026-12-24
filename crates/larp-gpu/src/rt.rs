@@ -164,9 +164,10 @@ struct Ready {
     decode: Pass,
     positions: Pass,
     /// The empty top level (built and run before anything could bind it),
-    /// and its cached GPU virtual address.
+    /// and its cached GPU virtual address; the bottom level it names ([`make_empty`]).
     empty: ID3D12Resource,
     empty_gpu: u64,
+    _empty_bottom: Option<ID3D12Resource>,
     /// The sites' counters (`larp_shader::emit::sites::RT_COUNTS` dwords), then the
     /// instance misses: written by shaders, read here, plus its cached GPU address.
     counts: ID3D12Resource,
@@ -242,9 +243,10 @@ fn ready() -> Option<&'static Ready> {
 }
 
 /// Whether the dispatches that trace are held back now (dropped, as before [`Ready`]): for
-/// `LARP_RT_HOLD_FRAMES` frames (60 on an AMD host, else 0) from the first one that traces,
-/// and again from the first after [`HOLD_GAP`] frames with none in which the title built or
-/// rehydrated at least [`HOLD_WORLD_BUILDS`] bottom levels (a loading screen, [`rearm`]).
+/// `LARP_RT_HOLD_FRAMES` frames (0; on an AMD host 60 after a run that ended in its first
+/// traces, `crate::rthold`) from the first one that traces, and again from the first after
+/// [`HOLD_GAP`] frames with none in which the title built or rehydrated at least
+/// [`HOLD_WORLD_BUILDS`] bottom levels (a loading screen, [`rearm`]).
 ///
 /// A gap without such builds (the pause menu, the map, the phone, a minimized window) does not
 /// hold them back: the world is the one already traced, and 60 frames without the title's ray
@@ -256,12 +258,14 @@ fn ready() -> Option<&'static Ready> {
 /// every program tracing an empty top level or nothing built as well, so dropping dispatches
 /// over unbuilt structures ([`drop_unbuilt`]) does not cover it: it is the first tracing
 /// frames meeting the world's loading, not what is traced. Held back, 8 of 8 boots kept the
-/// device, and the lighting was the same once they ran.
+/// device, and the lighting was the same once they ran. The empty top level of those runs had
+/// no instances, which alone hung an RX 6650 XT ([`make_empty`]); and for the 60 frames, 2.5 s
+/// at 24 frames a second, every entry and every loading screen showed the stains above.
 fn held() -> bool {
     static FRAMES: OnceLock<u64> = OnceLock::new();
     let frames = *FRAMES.get_or_init(|| {
         let asked = std::env::var("LARP_RT_HOLD_FRAMES").ok().and_then(|v| v.trim().parse().ok());
-        let n = asked.unwrap_or(if larp_shader::emit::host_is_amd() { 60 } else { 0 });
+        let n = asked.unwrap_or_else(|| if larp_shader::emit::host_is_amd() { crate::rthold::frames() } else { 0 });
         if n > 0 {
             tracing::info!(
                 frames = n,
@@ -271,9 +275,6 @@ fn held() -> bool {
         }
         n
     });
-    if frames == 0 {
-        return false;
-    }
     static START: AtomicU64 = AtomicU64::new(0);
     static LAST: AtomicU64 = AtomicU64::new(u64::MAX);
     static LAST_BUILDS: AtomicU64 = AtomicU64::new(0);
@@ -283,6 +284,9 @@ fn held() -> bool {
     let last_builds = LAST_BUILDS.swap(builds, Ordering::Relaxed);
     if rearm(now, last, builds.wrapping_sub(last_builds)) {
         START.store(now, Ordering::Relaxed);
+        if frames == 0 {
+            crate::rthold::begin();
+        }
     }
     now < START.load(Ordering::Relaxed).saturating_add(frames)
 }
@@ -364,7 +368,7 @@ fn make_ready() -> Option<Ready> {
     crate::host::name(&counts, || "host ray tracing counts".into());
     // SAFETY: the mapping of a buffer of that many bytes.
     unsafe { std::ptr::write_bytes(data, 0, dwords as usize * 4) };
-    let empty = make_empty(host, &device)?;
+    let (empty, empty_bottom) = make_empty(host, &device)?;
     // SAFETY: live buffers owned by `Ready` for the process lifetime.
     let empty_gpu = unsafe { empty.GetGPUVirtualAddress() };
     let counts_gpu = unsafe { counts.GetGPUVirtualAddress() };
@@ -374,6 +378,7 @@ fn make_ready() -> Option<Ready> {
         positions,
         empty,
         empty_gpu,
+        _empty_bottom: empty_bottom,
         counts,
         counts_gpu,
         #[cfg(feature = "diagnostics")]
@@ -641,42 +646,129 @@ const X_WITHOUT: usize = 8;
 const X_ARRAYS_MOVED: usize = 9;
 static POS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 
-/// The empty top level, built on a list of ours and run now.
-fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Option<ID3D12Resource> {
-    let inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
-        Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+/// The empty top level, built on a list of ours and run now, and the bottom level it names.
+///
+/// Empty for the title, not for the driver: one instance of a bottom level of one triangle of 1 m,
+/// 17 000 km from the origin and so past the end of any ray of the title's (10 km). One of no
+/// instances hung an RX 6650 XT (RDNA 2) that traced nothing else, some 3 s into the world: the
+/// driver's walk of a structure with no root (found by Victory Bogdy's engine, whose way this is).
+/// `LARP_RT_EMPTY_TOP=0`: one of no instances, as before.
+fn make_empty(
+    host: &'static crate::host::Host,
+    device: &ID3D12Device5,
+) -> Option<(ID3D12Resource, Option<ID3D12Resource>)> {
+    let bare = std::env::var("LARP_RT_EMPTY_TOP").is_ok_and(|v| v.trim() == "0");
+    // The far triangle's vertices, and the instance.
+    const INSTANCE_AT: usize = 64;
+    let far = if bare {
+        None
+    } else {
+        let (buffer, data) = host.shared_buffer(crate::hostmem::Pool::RayTracing, 128)?;
+        // SAFETY: the mapping of a buffer of 128 bytes; 36 of them at its start.
+        unsafe { std::ptr::copy_nonoverlapping(FAR_TRIANGLE.as_ptr().cast::<u8>(), data, size_of_val(&FAR_TRIANGLE)) };
+        // SAFETY: a live buffer.
+        let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+        Some((buffer, data, gpu))
+    };
+    let far_gpu = far.as_ref().map_or(0, |(_, _, gpu)| *gpu);
+    // Lives through every call below that is given `bottom_inputs`.
+    let geometry = D3D12_RAYTRACING_GEOMETRY_DESC {
+        Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+        Flags: D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
+            Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+                IndexFormat: DXGI_FORMAT_UNKNOWN,
+                VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
+                VertexCount: 3,
+                VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE { StartAddress: far_gpu, StrideInBytes: 12 },
+                ..Default::default()
+            },
+        },
+    };
+    let bottom_inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+        Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+        NumDescs: 1,
         DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
+        Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { pGeometryDescs: &geometry },
         ..Default::default()
     };
-    let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
-    // SAFETY: plain inputs, no descriptions.
-    unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info) };
-    let structure = buffer(
-        info.ResultDataMaxSizeInBytes,
-        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-        "ray tracing structure",
-    )?;
-    let scratch =
-        buffer(info.ScratchDataSizeInBytes.max(256), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing scratch")?;
+    let inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+        Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+        NumDescs: u32::from(!bare),
+        DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
+        Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 {
+            InstanceDescs: if bare { 0 } else { far_gpu + INSTANCE_AT as u64 },
+        },
+        ..Default::default()
+    };
+    let sizes = |inputs: &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS| {
+        let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
+        // SAFETY: plain inputs, their one description alive; addresses are not read.
+        unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(inputs, &mut info) };
+        info
+    };
+    let made = |size: u64| buffer(size, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, "ray tracing structure");
+    let info = sizes(&inputs);
+    let mut scratch_size = info.ScratchDataSizeInBytes.max(256);
+    let structure = made(info.ResultDataMaxSizeInBytes)?;
     crate::host::name(&structure, || "host ray tracing: the empty top level".into());
+    let bottom = match &far {
+        None => None,
+        Some((_, data, _)) => {
+            let info = sizes(&bottom_inputs);
+            scratch_size = scratch_size.max(info.ScratchDataSizeInBytes);
+            let bottom = made(info.ResultDataMaxSizeInBytes)?;
+            crate::host::name(&bottom, || "host ray tracing: the empty top level's bottom level".into());
+            let instance = D3D12_RAYTRACING_INSTANCE_DESC {
+                Transform: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                // Of id 0, seen by every mask.
+                _bitfield1: 0xFF << 24,
+                _bitfield2: 0,
+                // SAFETY: a live buffer.
+                AccelerationStructure: unsafe { bottom.GetGPUVirtualAddress() },
+            };
+            const _: () = assert!(size_of::<D3D12_RAYTRACING_INSTANCE_DESC>() + INSTANCE_AT <= 128);
+            // SAFETY: the mapping of a buffer of 128 bytes, the instance's within it.
+            unsafe { data.add(INSTANCE_AT).cast::<D3D12_RAYTRACING_INSTANCE_DESC>().write_unaligned(instance) };
+            Some(bottom)
+        }
+    };
+    let scratch = buffer(scratch_size, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing scratch")?;
     let list = host.new_list().ok()?;
     let l4 = list.list.cast::<ID3D12GraphicsCommandList4>().ok()?;
-    // SAFETY: an open list of ours and live buffers.
-    unsafe {
-        let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
-            DestAccelerationStructureData: structure.GetGPUVirtualAddress(),
-            Inputs: inputs,
-            SourceAccelerationStructureData: 0,
-            ScratchAccelerationStructureData: scratch.GetGPUVirtualAddress(),
-        };
-        l4.BuildRaytracingAccelerationStructure(&desc, None);
+    let build = |into: &ID3D12Resource, inputs| {
+        // SAFETY: an open list of ours and live buffers, of the sizes asked for.
+        unsafe {
+            let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
+                DestAccelerationStructureData: into.GetGPUVirtualAddress(),
+                Inputs: inputs,
+                SourceAccelerationStructureData: 0,
+                ScratchAccelerationStructureData: scratch.GetGPUVirtualAddress(),
+            };
+            l4.BuildRaytracingAccelerationStructure(&desc, None);
+            // The top level reads the bottom one and takes the scratch over.
+            l4.ResourceBarrier(&[uav_barrier()]);
+        }
+    };
+    if let Some(bottom) = &bottom {
+        build(bottom, bottom_inputs);
     }
+    build(&structure, inputs);
     list.note_gpu_work();
     list.keep(&scratch);
+    if let Some((buffer, ..)) = &far {
+        list.keep(buffer);
+    }
     list.close();
     host.execute(&[&list]);
-    Some(structure)
+    Some((structure, bottom))
 }
+
+#[cfg(all(test, windows))]
+mod empty_tests;
+
+/// The one triangle of the "empty" top level ([`make_empty`]).
+const FAR_TRIANGLE: [f32; 9] = [1.0e7, -1.0e7, 1.0e7, 1.0e7 + 1.0, -1.0e7, 1.0e7, 1.0e7, -1.0e7, 1.0e7 + 1.0];
 
 /// A device-local buffer that shaders may write, starting in `state`; `what` it is for, as
 /// `crate::host::note_buffer` logs it. Counted as ray tracing's (`crate::hostmem`): every
@@ -2943,7 +3035,9 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
     // A rehydrate where a structure stands: the title rehydrates a blob again while its
     // resource is loaded (or names one where its memory was not seen taken back).
     let over = map_read().as_ref().map_or(0, |m| dests.iter().filter(|e| m.contains_key(&e.2)).count());
+    let began = std::time::Instant::now();
     C[C_REHYDRATE_OVER].fetch_add(over as u64, Ordering::Relaxed);
+    crate::host::note_hitch_us(crate::host::HITCH_RT_OVER, over as u64);
     for (i, d, dest) in dests {
         #[cfg(not(feature = "diagnostics"))]
         let _ = i;
@@ -2955,6 +3049,7 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
             jobs.push(job);
         }
     }
+    crate::host::note_hitch_us(crate::host::HITCH_RT_JOBS, began.elapsed().as_micros() as u64);
     record(list, jobs, true);
 }
 
@@ -3847,11 +3942,15 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
         {
             let _z = larp_tracy::zone!("rt record: refresh", "{} copies", copies.len());
+            let began = std::time::Instant::now();
             for (copy, at, len) in &copies {
                 copy.refresh(l, *at, *len, Ask::sized(Who::RtRange, *len));
             }
+            crate::host::note_hitch_us(crate::host::HITCH_RT_COPIES, began.elapsed().as_micros() as u64);
         }
+        let began = std::time::Instant::now();
         let passes = record_jobs(ready, l, jobs, rehydrate);
+        crate::host::note_hitch_us(crate::host::HITCH_RT_RECORD, began.elapsed().as_micros() as u64);
         if passes {
             // Our passes set the compute root signature and pipeline.
             state.host_compute_lost();
@@ -3935,6 +4034,22 @@ mod indexed_table_tests {
                 linear.as_secs_f64() / sorted.as_secs_f64().max(1e-9),
             );
         }
+    }
+}
+
+/// A bottom level recorded, by its counter, for the line of a frame that took long
+/// (`crate::host`'s `HITCH_RT_` places): which kind of build a frame had many of.
+fn note_hitch(counter: usize, geometries: &[D3D12_RAYTRACING_GEOMETRY_DESC]) {
+    use crate::host::*;
+    let (count, triangles) = match counter {
+        C_REHYDRATES => (HITCH_RT_REHYDRATES, Some(HITCH_RT_REHYDRATE_TRIANGLES)),
+        C_BUILDS => (HITCH_RT_BUILDS, Some(HITCH_RT_BUILD_TRIANGLES)),
+        C_UPDATES => (HITCH_RT_UPDATES, None),
+        _ => return,
+    };
+    note_hitch_us(count, 1);
+    if let Some(place) = triangles {
+        note_hitch_us(place, geometries.iter().map(|g| u64::from(triangles_of(g))).sum());
     }
 }
 
@@ -4381,6 +4496,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 _ => C_BUILDS,
             };
             C[counter].fetch_add(1, Ordering::Relaxed);
+            note_hitch(counter, &job.geometries);
             if matches!(counter, C_BUILDS | C_REHYDRATES) {
                 WORLD_BUILDS.fetch_add(1, Ordering::Relaxed);
             }

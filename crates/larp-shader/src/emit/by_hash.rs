@@ -1062,6 +1062,14 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         f.u64(prof.tag());
         any = true;
     }
+    //~ by program
+    // (tag 17) the code only this program's translation runs
+    if let Some(code) = crate::marked::code_for(h) {
+        f.u64(17);
+        f.0.update(code);
+        any = true;
+    }
+    //~ end
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
 }
 

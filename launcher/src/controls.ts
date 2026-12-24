@@ -243,6 +243,12 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'waterFullRes',
+    label: 'Sharp water reflections',
+    description: 'Traces the reflections on water at full resolution instead of half, with global illumination at medium or high. Uses more GPU while water is on screen, and a little more VRAM. Takes effect at the next start.',
+    control: 'toggle',
+  },
+  {
     key: 'asyncCompute',
     label: 'Async Compute Queue',
     description: 'Boosts GPU performance. Turn off if your driver crashes.',
@@ -578,7 +584,7 @@ export const postfxFields: string[] = [
 ]
 
 /** World detail & population: lower to cut CPU load in the city (applied live). */
-export const worldFields: string[] = ['texture_detail', 'draw_scale', 'crowd_density', 'traffic_density']
+export const worldFields: string[] = ['texture_detail', 'anisotropic_filtering', 'draw_scale', 'crowd_density', 'traffic_density']
 
 /** Dedicated Upscaling & Frame Gen tab fields. */
 export const upscalingTabFields: string[] = [
@@ -592,6 +598,7 @@ export const upscalingTabFields: string[] = [
   'upscaler_sharpening',
   'frame_generation',
   'frame_generator',
+  'hud_outside_generation',
   'useMfgUnlocker',
   'reflex',
   'anti_lag',
@@ -661,10 +668,12 @@ export const friendlyDescriptions: Record<string, string> = {
   upscaler_sharpener: 'RCAS looks natural, CAS (DLSS) boosts detail, NIS sharpens edges.',
   frame_generation: 'Adds extra frames for smoother motion.',
   frame_generator: 'DLSS needs an RTX card. FSR works on most GPUs.',
+  hud_outside_generation: 'Keeps the map, icons and text sharp. Off, they move more smoothly but can blur.',
   reflex: 'Lowers input lag. Boost keeps GPU clocks high.',
   frame_warp: 'Experimental RTX camera warp for snappier aim. Needs an upscaler.',
   frame_warp_reach: 'Max camera shift per frame. Above 1.9 deg may blur screen edges.',
   texture_detail: 'Lower this if you run out of VRAM.',
+  anisotropic_filtering: 'Keeps roads, ground and walls sharp when you see them at a flat angle. 16× is the sharpest. The next start after a change takes longer.',
   decoration_resolution_shift: 'Controls tattoo and decal sharpness (0 = full, 3 = 1/8). Restart required.',
   motion_blur: '',
   depth_of_field: 'Blurs objects outside the focus area.',
@@ -715,6 +724,7 @@ export const titleSwitchOff: Partial<Record<string, string>> = {
   neural_rendering: 'off',
   frame_warp: 'off',
   anti_lag: 'off',
+  hud_outside_generation: 'off',
   swap_face_buttons: 'off',
   neural_auto_mask: 'off',
 }
@@ -809,6 +819,14 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: 'default', label: 'Full', matches: ['default', 'full'] },
     { value: '1 level down', label: 'Half' },
     { value: '2 levels down', label: 'Quarter' },
+  ],
+  // The core's own level with nothing chosen is 16x (`larp_gpu::ask_anisotropy`).
+  anisotropic_filtering: [
+    { value: 'game', label: 'Game default' },
+    { value: '2x', label: '2×' },
+    { value: '4x', label: '4×' },
+    { value: '8x', label: '8×' },
+    { value: 'default', label: '16×', matches: ['default', '16x'] },
   ],
   taa: [
     { value: 'default', label: 'Auto' },

@@ -1010,6 +1010,22 @@ fn hand_out(
     object::hand_out(PIPELINE, pipeline, iid, &PIPELINE_IIDS, out)
 }
 
+/// A title pipeline with no shaders of the title's, whose host pipeline is
+/// `host`: it lives for the run.
+#[cfg(test)]
+pub(crate) fn of_host(host: host::HostPipeline) -> This {
+    let pipeline = Pipeline {
+        object: Object::new(&FUNCTIONS),
+        packet: [0; 8],
+        host: Arc::new(make::Pending::made_already(host)),
+        quad: OnceLock::new(),
+        builder: false,
+        shaders: Vec::new(),
+        bound: std::sync::atomic::AtomicBool::new(true),
+    };
+    Box::leak(Box::new(pipeline)) as *const Pipeline as This
+}
+
 /// Device method.
 pub(crate) extern "system" fn create_graphics(
     _: This,
@@ -1201,6 +1217,11 @@ pub fn use_pipeline_cache(dir: std::path::PathBuf) {
         tracing::info!(files = ?adopted, dir = %dir.display(), "pipelines: the shipped list of the title's creations is taken into the cache");
     }
     blobs::use_pipeline_cache(dir);
+}
+
+/// The folder the pipelines are kept in, if any.
+pub(crate) fn kept_in() -> Option<&'static std::path::PathBuf> {
+    blobs::dir()
 }
 
 /// The container hashes the list of the title's creations in `dir` names

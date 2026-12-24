@@ -64,6 +64,10 @@ use crate::emit::shader::{
 
 mod amd_branches;
 mod guarded;
+mod legacy_guards;
+//~ by program
+mod values;
+//~ end
 use amd_branches::AmdBranches;
 
 /// Dead-code elimination.
@@ -203,6 +207,9 @@ impl WaveUniform {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CseScope {
     AllCrossBlock,
+    //~ by program
+    LocalLaneMasks,
+    //~ end
     NoFixedCrossBlock,
     LocalPressureOps,
     AllBlockLocal,
@@ -1831,6 +1838,14 @@ impl Module {
             && args.get(2).is_some_and(|&idx| self.int_k(idx).is_some())
     }
 
+    //~ by program
+    fn is_lane_mask(&self, i: u32) -> bool {
+        let inst = &self.insts[i as usize];
+        matches!(inst.op, Op::Bin(Bin::And | Bin::Or | Bin::Xor, ..))
+            && matches!(self.types[inst.ty.0 as usize], TypeDef::Int(1))
+    }
+
+    //~ end
     fn is_pressure_local_op(&self, i: u32) -> bool {
         match &self.insts[i as usize].op {
             Op::Call(f, args) => {
@@ -2181,6 +2196,13 @@ impl Module {
             }
             self.coalesce_raw_loads(cfg.wide_shifted_loads);
         }
+        if passes & (FOLD | DEAD) == (FOLD | DEAD)
+            && legacy_guards::wanted()
+            && self.drop_unneeded_guards()
+        {
+            self.drop_dead();
+            self.merge(passes, cfg);
+        }
         if passes & (FOLD | DEAD) == (FOLD | DEAD) && !self.blocks.is_empty() {
             static EXEC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             if !self.pixel_stage
@@ -2291,6 +2313,12 @@ impl Module {
             }
             self.narrow_raw_loads();
         }
+        //~ by program
+        // Placement ends with a merge that can expose another negated branch.
+        if crate::marked::places_values(crate::emit::by_hash::current_hash()) {
+            self.place_shared_values(passes, cfg, values::MIN_MERGED, values::MIN_SHARE);
+        }
+        //~ end
         self.finish_control_flow(passes, branches);
         if passes & DEAD != 0 {
             if passes & REUSE != 0
@@ -7144,6 +7172,9 @@ impl Module {
         if self.blocks.is_empty() {
             return false;
         }
+        //~ by program
+        let local_lane_masks = crate::marked::keeps_masks_local(crate::emit::by_hash::current_hash());
+        //~ end
         let mut index_kinds = self.heap_index_kinds();
         let kinds_apart = |kinds: &[u8], i: u32, first: V| {
             let V::Inst(f) = first else { return false };
@@ -7366,6 +7397,9 @@ impl Module {
                     };
                     let keep_local = match cfg.cse {
                         CseScope::AllCrossBlock => false,
+                        //~ by program
+                        CseScope::LocalLaneMasks => self.is_lane_mask(i),
+                        //~ end
                         CseScope::NoFixedCrossBlock => {
                             class == Effect::Reads || self.is_host_table_or_extract(i)
                         }
@@ -7374,6 +7408,9 @@ impl Module {
                         }
                         CseScope::AllBlockLocal => true,
                     };
+                    //~ by program
+                    let keep_local = keep_local || (local_lane_masks && self.is_lane_mask(i));
+                    //~ end
                     if keep_local {
                         if let Lookup::Hit(first) = local_known.get_or_insert(&ctx, i)
                             && !kinds_apart(&index_kinds, i, first)
@@ -17510,6 +17547,41 @@ mod pr3145_tests {
         assert!(removed > 4000, "{removed} instructions removed");
     }
 
+    //~ by program
+    /// Values placed once (`values.rs`) in random programs, whatever share of them that makes one: they store what
+    /// they stored, and no branch is left on a negated test.
+    #[test]
+    fn values_placed_once_leave_what_random_programs_store() {
+        let mut placements = 0;
+        for seed in 1..=400u64 {
+            let plain = random_program(seed);
+            let mut placed = random_program(seed);
+            placed.optimise(ALL);
+            let cfg = placed.opt_config_for(ALL, crate::emit::by_hash::OptProfile::Auto);
+            placements += usize::from(placed.place_shared_values(ALL, cfg, 0, 0));
+            placed.finish_control_flow(ALL, AmdBranches::Plain);
+            for (block, _) in placed.blocks.iter().zip(placed.reached()).filter(|(_, reached)| *reached) {
+                if let Some(Term::CondBr(c, t, f)) = block.term {
+                    assert!(t == f || placed.bool_not(c).is_none(), "seed {seed}, negated branch");
+                }
+            }
+            for n in 0..6u32 {
+                let input: Vec<u32> = (0..7u32)
+                    .map(|i| match n {
+                        0 => 0,
+                        1 => i,
+                        2 => u32::MAX - i,
+                        _ => (seed as u32 ^ n).wrapping_mul(0x9E37_79B9).rotate_left(i * 5) ^ (i << 28),
+                    })
+                    .collect();
+                assert_eq!(run(&placed, &input), run(&plain, &input), "seed {seed}, input {n}");
+            }
+            placed.write();
+        }
+        assert!(placements > 0, "no random program had a value to place");
+    }
+
+    //~ end
     fn random_side_entered_loop_program(seed: u64) -> Module {
         let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let mut next = |n: u64| {

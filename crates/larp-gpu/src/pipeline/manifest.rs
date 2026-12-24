@@ -52,7 +52,7 @@ const RECORD: usize = 32;
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
 /// diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 91] = [
+const RUNTIME_ONLY: &[&str] = &[
     // ZvkVI: waits, reads, a wait before the distant windows' draws and the
     // title's own quality table; no pipeline's description follows from them.
     "LARP_FRAME_WAITABLE_TIMER",
@@ -63,8 +63,21 @@ const RUNTIME_ONLY: [&str; 91] = [
     "LARP_CARD_LOOK",
     // How often the title's own heaps are looked at (`apps/larp` `pengvi`).
     "LARP_HEAP_WATCH",
+    // Recovery from two faults of the title's scripts (`larp_loader`).
+    "LARP_SCRIPT_GUARD",
     "LARP_WINDOW_FENCE",
     "LARP_GI_FINE_GRID",
+    "LARP_GI_ULTRA_RANGES",
+    "LARP_WATER_FULL_RES",
+    // Frame generation's pacing and interface, and who holds the frame rate.
+    "LARP_XESS_FG_EVEN",
+    "LARP_XESS_FG_UI",
+    "LARP_XESS_FG_UI_MODE",
+    "LARP_XESS_FG_AHEAD",
+    // When the title's ticks begin (`crate::ticklate`).
+    "LARP_TICK_LATE",
+    "LARP_DRIVER_CACHE_TRIM",
+    "LARP_ANTI_LAG_HOLD",
     "LARP_TEX_UPGRADES_DEFAULT",
     "LARP_DSTORAGE_BARRIER_PRIO",
     "LARP_DSTORAGE_STORE_ZLIB",
@@ -73,6 +86,9 @@ const RUNTIME_ONLY: [&str; 91] = [
     "LARP_DSTORAGE_BUFFERED",
     // The wait after ray-tracing structure builds (`crate::rt`): recording only.
     "LARP_RT_SCOPED_BARRIERS",
+    // Which dispatches run in a world's first frames, and what the empty top level holds.
+    "LARP_RT_HOLD_FRAMES",
+    "LARP_RT_EMPTY_TOP",
     // Structure copy waits (`crate::barriers::rtas_copy_barrier`): recording only.
     "LARP_RTAS_COPY_BARRIER",
     "LARP_FG_PACING",
@@ -93,6 +109,7 @@ const RUNTIME_ONLY: [&str; 91] = [
     "LARP_PIPELINE_BANNER",
     "LARP_IN_WORLD_PIPELINE_WORKERS",
     "LARP_HITCH_MS",
+    "LARP_CARD_OTHERS",
     "LARP_RR_PREWARM_SR",
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
@@ -116,6 +133,13 @@ const RUNTIME_ONLY: [&str; 91] = [
     "LARP_TRACY_FINE",
     "LARP_TRACY_WAIT",
     "LARP_WARM_MANIFEST",
+    // Where things are written, and what a measuring run writes and presses:
+    // measuring with them set must not cost the next start its manifest.
+    "LARP_DATA_DIR",
+    "LARP_FRAMETIMES",
+    "LARP_MEM_LOG",
+    "LARP_INPUT_SCRIPT",
+    "LARP_INPUT_SCRIPT_OUT",
     "LARP_STALL_S",
     "LARP_STACKS",
     "LARP_STACKS_AT_KILL",
@@ -502,6 +526,9 @@ struct Parts {
     /// What the static samplers' places in a name are this run
     /// (`super::samplers::identity`): the list's, none, or this run's own.
     samplers: &'static [u8],
+    /// The level the anisotropic samplers filter at, 0 for the title's own
+    /// (`crate::sampler::anisotropy_level`): the settings file may set it.
+    anisotropy: u32,
     /// The loaded D3D12 runtime's modules: path and bytes.
     modules: [Vec<u8>; 2],
     /// The `LARP_` and `VKD3D_` variables that may change a description.
@@ -522,6 +549,7 @@ impl Parts {
         part(&[u8::from(self.diagnostics)]);
         part(&self.replacements);
         part(self.samplers);
+        part(&self.anisotropy.to_le_bytes());
         for module in &self.modules {
             part(module);
         }
@@ -552,6 +580,7 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
         replacements: crate::shader_replace::identity(),
         // After the host is made: its device primes the samplers.
         samplers: super::samplers::identity(),
+        anisotropy: crate::sampler::anisotropy_level().unwrap_or(0),
         modules: [module("d3d12.dll"), module("D3D12Core.dll")],
         env: blob_env(std::env::vars_os()),
     };
@@ -708,6 +737,7 @@ mod tests {
             diagnostics: false,
             replacements: [3; 32],
             samplers: b"title places",
+            anisotropy: 16,
             modules: [b"d3d12.dll: C:/w/d3d12.dll".to_vec(), b"D3D12Core.dll: not loaded".to_vec()],
             env: vec![(b"LARP_X".to_vec(), b"1".to_vec())],
         }
@@ -796,7 +826,7 @@ mod tests {
             "LARP_PIPELINE_WAIT_MS", "LARP_PIPELINE_HOLD_PRIORITY", "LARP_WORKER_STACK_MB", "LARP_LOG",
             "LARP_LOG_FILE", "LARP_CARD_TIMES", "LARP_WARM_MANIFEST", "LARP_HIDE_PIPELINE_BANNER",
             "LARP_FG_PACING", "LARP_HDR_PAPER_WHITE", "LARP_HDR_MAX_NITS", "LARP_HDR_REFRESH",
-            "LARP_GAME_LANGUAGE", "LARP_WEATHER_FIX", "LARP_RAIN_FIX", "LARP_GI_FINE_GRID", "LARP_DSTORAGE_ZLIB_GB", "LARP_VSYNC", "LARP_TEARING", "larp_log", "PATH", "LARPX",
+            "LARP_GAME_LANGUAGE", "LARP_WEATHER_FIX", "LARP_RAIN_FIX", "LARP_GI_FINE_GRID", "LARP_WATER_FULL_RES", "LARP_DSTORAGE_ZLIB_GB", "LARP_VSYNC", "LARP_TEARING", "larp_log", "PATH", "LARPX",
             "LARP_SHADER_REPLACE", "VKD3D_CONFIG", "LARP_PRELOADX", "Larp_Pipeline_Blobs",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));

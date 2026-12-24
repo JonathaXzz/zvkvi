@@ -99,6 +99,7 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_WEATHER_FIX",
     "LARP_RAIN_FIX",
     "LARP_GI_FINE_GRID",
+    "LARP_WATER_FULL_RES",
     "LARP_DS_TRIGGERS",
     "LARP_DS_HAPTICS",
     "LARP_DS_TRIGGER_STRENGTH",
@@ -596,6 +597,10 @@ fn build_for_adapter(
     // On in the engine unless told (`crate::hooks::gi_lighting_grid` there).
     if !launch.gi_fine_grid {
         child.env("LARP_GI_FINE_GRID", "0");
+    }
+    // Off in the engine unless told (`crate::hooks::water_full_resolution` there).
+    if launch.water_full_res {
+        child.env("LARP_WATER_FULL_RES", "1");
     }
     // DualSense: left unset when on, so they turn on only while a PlayStation
     // pad is connected (`1` would force the PS5 rumble curve on Xbox pads too).

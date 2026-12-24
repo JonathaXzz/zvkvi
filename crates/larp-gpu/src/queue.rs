@@ -1088,6 +1088,13 @@ pub fn on_present(hook: fn()) {
     let _ = ON_PRESENT.set(hook);
 }
 
+/// A present of the title's has been made: what runs after each one.
+pub(crate) fn shown() {
+    if let Some(hook) = ON_PRESENT.get() {
+        hook();
+    }
+}
+
 /// Frames presented so far ([`FRAMES`]).
 pub(crate) fn presented() -> u64 {
     FRAMES.load(Ordering::Relaxed)
@@ -1217,8 +1224,9 @@ extern "system" fn present(
     // Diagnostics: the pass recorder's frame, triggers and saves.
     #[cfg(feature = "diagnostics")]
     crate::passrec::presented(frame);
-    if let Some(hook) = ON_PRESENT.get() {
-        hook();
+    // (A thread of ours that still makes the present does it itself.)
+    if !crate::presentahead::given_away() {
+        shown();
     }
     // The profiler's frame: from present to present.
     larp_tracy::frame_mark();

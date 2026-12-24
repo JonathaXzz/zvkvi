@@ -52,7 +52,10 @@ struct Fields {
 impl Fields {
     fn host(&self, mip_bias_offset: impl FnOnce() -> f32) -> D3D12_SAMPLER_DESC {
         let linear = |f: u32| u32::from(f == 1 || f == 3);
-        let aniso = self.mag >= 2 || self.min >= 2;
+        // Anisotropic point with one tap reads one texel: a point sampler. As an anisotropic one the host would
+        // smooth it. (larp-more-better, VODKA 0.9.2; GPL-3.0-or-later)
+        let one_tap = self.mag == 2 && self.min == 2 && self.anisotropy <= 1;
+        let aniso = !one_tap && (self.mag >= 2 || self.min >= 2);
         // The console compares when the instruction says so, with the
         // sampler's function; the host needs a comparison sampler for that.
         // A sampler given a real test (less ... greater-or-equal) is one;
@@ -89,7 +92,7 @@ impl Fields {
             AddressW: D3D12_TEXTURE_ADDRESS_MODE(self.address[2] as i32),
             MipLODBias: bias,
             MaxAnisotropy: if aniso {
-                raised(self.anisotropy.clamp(1, 16), true, anisotropy_floor())
+                level_for(self.anisotropy.clamp(1, 16), reduction == 0, anisotropy_level())
             } else {
                 1
             },
@@ -277,6 +280,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_anisotropic_point_sampler_of_one_tap_is_a_point_sampler() {
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_FILTER_ANISOTROPIC, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_FILTER_MIN_MAG_POINT_MIP_LINEAR,
+        };
+        let point = |anisotropy: u32, mip: u32| Fields {
+            mag: 2,
+            min: 2,
+            mip,
+            mode: 0,
+            address: [1; 3],
+            anisotropy,
+            compare: 1,
+            min_lod: 0.0,
+            max_lod: 8.0,
+            bias: 0.5,
+            border: [0.0; 4],
+        };
+        for own in [0, 1] {
+            for (mip, filter) in [(1, D3D12_FILTER_MIN_MAG_MIP_POINT), (2, D3D12_FILTER_MIN_MAG_POINT_MIP_LINEAR)] {
+                let desc = point(own, mip).host(|| -1.5);
+                assert_eq!((desc.Filter, desc.MaxAnisotropy, desc.MipLODBias), (filter, 1, 0.5));
+            }
+        }
+        assert_eq!(point(2, 2).host(|| 0.0).Filter, D3D12_FILTER_ANISOTROPIC);
+    }
+
     /// A console description with these two bias words and nothing else.
     fn described(first: f32, second: f32) -> [u32; 27] {
         let mut words = [0u32; 27];
@@ -361,62 +391,108 @@ mod tests {
     }
 }
 
-/// `LARP_ANISOTROPY=<2..16>`: samplers the title made anisotropic filter at
-/// this level at least (the console build asks for 2x to 8x): sharper ground
-/// and road textures at flat angles; other samplers stay as they are. Unset:
-/// 16 on an AMD host, the title's levels elsewhere; `0` or `off` keeps the
-/// title's levels. From SousaTrashBin/larp a46b0a1 (larp-winner b615502).
-pub(crate) fn anisotropy_floor() -> Option<u32> {
-    static FLOOR: OnceLock<Option<u32>> = OnceLock::new();
-    *FLOOR.get_or_init(|| {
+/// The settings file asks for nothing ([`ask_anisotropy`]).
+const UNASKED: u32 = u32::MAX;
+static ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(UNASKED);
+
+/// The settings' `anisotropic_filtering`, given before the first sampler or
+/// pipeline is made: 0 the title's own levels, 2 to 16 a level, `None` this
+/// host's default. `LARP_ANISOTROPY`, where set, wins.
+pub fn ask_anisotropy(level: Option<u32>) {
+    ASKED.store(level.unwrap_or(UNASKED), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// What `LARP_ANISOTROPY` names: 0 the title's own levels (`game`, `0` or
+/// `off`), a level from 2 to 16 with or without its `x`, else nothing.
+pub fn parse_anisotropy(text: &str) -> Option<u32> {
+    let text = text.trim().to_ascii_lowercase();
+    if matches!(text.as_str(), "game" | "0" | "off") {
+        return Some(0);
+    }
+    text.trim_end_matches('x').parse().ok().filter(|n| (2..=16).contains(n))
+}
+
+/// The level the samplers the title made anisotropic filter at (the console
+/// build asks for 2x to 8x), `None` for the title's own: sharper ground and
+/// road textures at flat angles; other samplers stay as they are. From
+/// `LARP_ANISOTROPY`, else the settings ([`ask_anisotropy`]), else 16 on an
+/// AMD host and the title's levels elsewhere. Read once. After
+/// SousaTrashBin/larp a46b0a1 (larp-winner b615502).
+pub(crate) fn anisotropy_level() -> Option<u32> {
+    static LEVEL: OnceLock<Option<u32>> = OnceLock::new();
+    *LEVEL.get_or_init(|| {
         let text = std::env::var("LARP_ANISOTROPY").ok();
-        let floor = match text.as_deref() {
-            None => larp_shader::emit::host_is_amd().then_some(16),
-            text => parse_floor(text),
-        };
-        if let Some(n) = floor {
-            tracing::info!("samplers: anisotropic ones filter at {n}x at least (LARP_ANISOTROPY)");
+        let asked = ASKED.load(std::sync::atomic::Ordering::Relaxed);
+        let level = level_from(text.as_deref(), asked, larp_shader::emit::host_is_amd());
+        match level {
+            Some(n) => tracing::info!("samplers: anisotropic ones filter at {n}x (anisotropic_filtering, LARP_ANISOTROPY)"),
+            None => tracing::info!("samplers: anisotropic ones keep the title's levels (anisotropic_filtering, LARP_ANISOTROPY)"),
         }
-        floor
+        level
     })
 }
 
-fn parse_floor(text: Option<&str>) -> Option<u32> {
-    let n: u32 = text?.trim().trim_end_matches(['x', 'X']).parse().ok()?;
-    (2..=16).contains(&n).then_some(n)
+fn level_from(text: Option<&str>, asked: u32, amd: bool) -> Option<u32> {
+    let level = match text {
+        Some(text) => parse_anisotropy(text).unwrap_or(0),
+        None if asked != UNASKED => asked,
+        None if amd => 16,
+        None => 0,
+    };
+    (2..=16).contains(&level).then_some(level)
 }
 
-/// The level a sampler filters at on the host: the title's `level`, raised
-/// to `floor` when the sampler is anisotropic (its filter says so and its
-/// level is over 1).
-pub(crate) fn raised(level: u32, anisotropic: bool, floor: Option<u32>) -> u32 {
-    match floor {
-        Some(n) if anisotropic && level > 1 => level.max(n).min(16),
+/// The level a sampler filters at on the host: `asked` ([`anisotropy_level`])
+/// when the sampler is anisotropic (its filter says so and its level is over
+/// 1) and averages what it reads: one that compares or takes the least or the
+/// most keeps the title's `level`, as every other does.
+pub(crate) fn level_for(level: u32, anisotropic: bool, asked: Option<u32>) -> u32 {
+    match asked {
+        Some(n) if anisotropic && level > 1 => n,
         _ => level,
     }
 }
 
+/// A sampler the title describes in the host's own words (`CreateSampler`),
+/// at that level.
+pub(crate) fn host_level(mut desc: D3D12_SAMPLER_DESC) -> D3D12_SAMPLER_DESC {
+    desc.MaxAnisotropy = level_for(desc.MaxAnisotropy, desc.Filter.0 as u32 & 0x1ff == 0x55, anisotropy_level());
+    desc
+}
+
 #[cfg(test)]
 mod anisotropy_tests {
-    use super::{parse_floor, raised};
+    use super::{UNASKED, level_for, level_from, parse_anisotropy};
 
     #[test]
-    fn the_switch_reads_a_level_from_2_to_16() {
-        assert_eq!(parse_floor(None), None);
-        assert_eq!(parse_floor(Some("16")), Some(16));
-        assert_eq!(parse_floor(Some(" 8x ")), Some(8));
-        for bad in ["", "0", "1", "17", "on", "off", "-4"] {
-            assert_eq!(parse_floor(Some(bad)), None, "{bad}");
+    fn the_switch_reads_the_games_own_or_a_level_from_2_to_16() {
+        assert_eq!(parse_anisotropy("16"), Some(16));
+        assert_eq!(parse_anisotropy(" 8X "), Some(8));
+        for own in ["game", "0", "off", " Game "] {
+            assert_eq!(parse_anisotropy(own), Some(0), "{own}");
+        }
+        for bad in ["", "1", "17", "on", "-4"] {
+            assert_eq!(parse_anisotropy(bad), None, "{bad}");
         }
     }
 
     #[test]
-    fn only_anisotropic_samplers_are_raised_and_never_lowered() {
-        assert_eq!(raised(4, true, None), 4);
-        assert_eq!(raised(4, true, Some(16)), 16);
-        assert_eq!(raised(2, true, Some(8)), 8);
-        assert_eq!(raised(16, true, Some(8)), 16);
-        assert_eq!(raised(1, true, Some(16)), 1);
-        assert_eq!(raised(4, false, Some(16)), 4);
+    fn the_variable_wins_over_the_settings_and_they_over_the_default() {
+        assert_eq!(level_from(None, UNASKED, true), Some(16));
+        assert_eq!(level_from(None, UNASKED, false), None);
+        assert_eq!(level_from(None, 4, true), Some(4));
+        assert_eq!(level_from(None, 0, true), None);
+        assert_eq!(level_from(Some("8"), 4, true), Some(8));
+        assert_eq!(level_from(Some("off"), 4, true), None);
+        assert_eq!(level_from(Some("nonsense"), UNASKED, true), None);
+    }
+
+    #[test]
+    fn only_anisotropic_samplers_take_the_level() {
+        assert_eq!(level_for(4, true, None), 4);
+        assert_eq!(level_for(4, true, Some(16)), 16);
+        assert_eq!(level_for(8, true, Some(2)), 2);
+        assert_eq!(level_for(1, true, Some(16)), 1);
+        assert_eq!(level_for(4, false, Some(16)), 4);
     }
 }

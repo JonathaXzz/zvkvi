@@ -356,6 +356,10 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     // Resolve Auto at click time so the generator and multiplier share one save.
     if (state.hardwarePending) return { disabled: true, offHint: t('Detecting…') }
   }
+  if (key === 'hud_outside_generation') {
+    if (fgOff) return { disabled: true, offHint: t('Turn on {0} first.', t('Frame generation')) }
+    if (gen === 'fsr' || gen === 'dlss' || (gen === 'default' && isNvidiaGpu())) return { disabled: true, offHint: t('FSR and DLSS always keep the HUD out.') }
+  }
   if (key === 'useMfgUnlocker') {
     if (unlockerRelevant()) return { disabled: false }
     if (fgOff) return { disabled: true, offHint: t('Turn on Frame Generation above to use MFG-Unlocker.') }

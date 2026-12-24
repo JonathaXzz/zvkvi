@@ -247,15 +247,66 @@ fn taken() -> u64 {
 /// raised, here and on this thread so that the frame's end finds it at its
 /// first test (module comment), and at every frame until the reset has
 /// taken it.
+///
+/// Not while the targets made before the last reset still hold their memory: two choices a few seconds apart had three
+/// sets of targets in it at once, the third found none, and hundreds of textures were not made (up to 2.5 GB a set at
+/// 1080p). A set that found none is made once more when the memory is back.
 pub fn render_frame_begins() {
     let request = RESET_REQUEST.load(Relaxed);
     let taken = TAKEN.load(Relaxed);
-    if request != 0 && taken != NOT_TAKEN && taken != asked_for() {
+    if request == 0 || taken == NOT_TAKEN {
+        return;
+    }
+    let short = crate::poolheap::short() && MENDED.load(Relaxed) < MOST_MENDED;
+    if taken == asked_for() && !short {
+        HELD_BACK_SINCE.store(0, Relaxed);
+        return;
+    }
+    if may_ask(crate::poolheap::replaced_held(), crate::host::now_ms(), &HELD_BACK_SINCE) {
         // SAFETY: the title's global in its mapped image, a byte its own
         // code sets to 1 (`frame_reset_request`) and reads on its update
         // and render threads.
         unsafe { (request as *mut u8).write_volatile(1) };
     }
+}
+
+/// Times the targets are made again because a set of them found no memory.
+const MOST_MENDED: u32 = 2;
+static MENDED: AtomicU32 = AtomicU32::new(0);
+/// The longest a choice waits for the memory of the targets before (ms).
+const LONGEST_HELD_BACK_MS: u64 = 8_000;
+/// Since when one waits (`crate::host::now_ms`; 0: none does).
+static HELD_BACK_SINCE: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the reset may be asked for at `now`, the targets before still holding their memory (`held`) or not.
+fn may_ask(held: bool, now: u64, since: &AtomicU64) -> bool {
+    if !held {
+        since.store(0, Relaxed);
+        return true;
+    }
+    let now = now.max(1);
+    let from = match since.load(Relaxed) {
+        0 => {
+            since.store(now, Relaxed);
+            now
+        }
+        from => from,
+    };
+    now.saturating_sub(from) >= LONGEST_HELD_BACK_MS
+}
+
+#[cfg(test)]
+#[test]
+fn a_choice_waits_for_the_memory_of_the_targets_before_but_not_for_ever() {
+    let since = AtomicU64::new(0);
+    assert!(may_ask(false, 5, &since));
+    assert!(!may_ask(true, 1_000, &since));
+    assert!(!may_ask(true, 1_000 + LONGEST_HELD_BACK_MS - 1, &since));
+    // It is gone.
+    assert!(may_ask(false, 4_000, &since));
+    // The next one waits anew, and at most so long.
+    assert!(!may_ask(true, 20_000, &since));
+    assert!(may_ask(true, 20_000 + LONGEST_HELD_BACK_MS, &since));
 }
 
 /// The upscaler that answers as the title was last told, or as asked
@@ -301,6 +352,12 @@ pub(crate) fn dispatch_sizes() -> Option<[u32; 4]> {
 /// first thing it makes again: what is asked is taken from here on.
 pub fn resetting() {
     crate::slotfree::frame_reset();
+    HELD_BACK_SINCE.store(0, Relaxed);
+    if crate::poolheap::short() {
+        crate::poolheap::made_anew();
+        let times = MENDED.fetch_add(1, Relaxed) + 1;
+        tracing::info!(times, "upscaler: the title's targets are made again: the last ones found no memory for their pool");
+    }
     let asked = asked_for();
     let active = wanted() && NOT_USED.get().is_none() && upscaler_of(asked) != OWN;
     crate::mip_bias::set_scale(active.then(|| f32::from_bits(asked as u32)));

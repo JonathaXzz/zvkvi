@@ -69,9 +69,15 @@ pub enum Target {
     FrameGeneration,
     /// What generates them (`larp_gpu::dlssfg`): 1 DLSS, 2 FSR.
     FrameGenerator,
+    /// Whether XeSS keeps the title's interface out of the frames it generates
+    /// (`larp_gpu::xefg::ask_interface_apart`): 0 generated with the picture, 1 kept out.
+    InterfaceApart,
     /// The levels below the title's choice every streamed texture is asked
     /// for (`larp_gpu::cardmem` `ask_texture_drop`): 0 to 2.
     TextureDetail,
+    /// The level the title's anisotropic samplers filter at (`larp_gpu::ask_anisotropy`):
+    /// 0 the title's own levels, else 2 to 16.
+    Anisotropy,
     /// The title's first-person camera: 0 off, 1 on.
     FirstPerson,
     /// Horizontal field of view in whole degrees at 16:9. Default leaves the camera alone.
@@ -165,7 +171,9 @@ impl Target {
             Target::FrameWarpReach => Some("1.9"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else XeSS where its files are there, else FSR"),
+            Target::InterfaceApart => Some("on"),
             Target::TextureDetail => Some("full"),
+            Target::Anisotropy => Some("16x"),
             Target::SwapFaceButtons | Target::FirstPerson => Some("off"),
             Target::FirstPersonFov => Some("game"),
             Target::ScreenEffect(_) => Some("on"),
@@ -204,7 +212,9 @@ impl Target {
             | Target::NeuralLook(_)
             | Target::FrameGeneration
             | Target::FrameGenerator
+            | Target::InterfaceApart
             | Target::TextureDetail
+            | Target::Anisotropy
             | Target::SwapFaceButtons
             | Target::FirstPerson
             | Target::FirstPersonFov
@@ -820,11 +830,21 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card), or Intel XeSS (2x-4x and an experimental 6x, on NVIDIA/AMD with libxess_fg.dll 1.3.1.78; libxess_fg.dll + libxell.dll in xess\\ beside vodka.exe; takes effect on restart).",
+        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card), or Intel XeSS (2x-4x and an experimental 6x, on NVIDIA/AMD with libxess_fg.dll 1.3.1.78; libxess_fg.dll + libxell.dll in xess\\ beside vodka.exe). A change shows at once, after a short pause.",
         target: Target::FrameGenerator,
         choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
         when: When::Now,
         env: Some("LARP_FRAME_GENERATOR"),
+    },
+    Setting {
+        key: "hud_outside_generation",
+        page: Page::Picture,
+        label: "Keep the HUD out of generated frames",
+        about: "On: only the game is generated. The map, icons and text stay sharp, without trails, and move with the game's own frames. Off: the HUD is generated with the picture, so it moves more smoothly but can blur and bend. For XeSS, at once; FSR and DLSS always keep the HUD out.",
+        target: Target::InterfaceApart,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_XESS_FG_UI"),
     },
     Setting {
         key: "reflex",
@@ -879,6 +899,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("full", 0.0), c("1 level down", 1.0), c("2 levels down", 2.0)],
         when: When::Now,
         env: Some("LARP_TEXTURE_DETAIL"),
+    },
+    Setting {
+        key: "anisotropic_filtering",
+        page: Page::Picture,
+        label: "Anisotropic filtering",
+        about: "Keeps roads, ground and walls sharp when you see them at a flat angle. The game itself mixes 2x to 8x; 16x is the sharpest. The next start after a change takes longer.",
+        target: Target::Anisotropy,
+        choices: &[c("game", 0.0), c("2x", 2.0), c("4x", 4.0), c("8x", 8.0), c("16x", 16.0)],
+        when: When::Start("the pipelines are made with it once, at start"),
+        env: Some("LARP_ANISOTROPY"),
     },
     Setting {
         key: "depth_of_field",
